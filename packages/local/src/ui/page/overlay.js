@@ -9,6 +9,7 @@ import { describeReplyBlocked, WRITE_FROM_DETAILS_MESSAGE } from "./capabilities
 import {
   context,
   contextHealth,
+  contextReading,
   hostCapabilities,
   isSeat,
   normalizeTranscript,
@@ -43,6 +44,26 @@ import {
 /** @param {string} tag @param {unknown} text @param {{ className?: string, multiline?: boolean }} [o] */
 function t(tag, text, o) {
   return textElement(document, tag, text, o);
+}
+
+/**
+ * Builds the overlay context badge pill (`62%` or `128k tok`) with full `detailLabel` tooltip.
+ * @param {ReturnType<typeof contextHealth>} sHealth
+ * @param {ReturnType<typeof contextReading>} sReading
+ * @returns {HTMLElement[]}
+ */
+function makeOverlayCtxPills(sHealth, sReading) {
+  if (sHealth !== null) {
+    const pill = t("span", `${sHealth.pct}%`, { className: `ov-ctx-pill is-${sHealth.tier}` });
+    if (sReading !== null) pill.title = visible(sReading.detailLabel);
+    return [pill];
+  }
+  if (sReading?.kind === "tokens_only") {
+    const pill = t("span", sReading.shortLabel, { className: "ov-ctx-pill is-tokens" });
+    pill.title = visible(sReading.detailLabel);
+    return [pill];
+  }
+  return [];
 }
 
 /** @typedef {{ key: string, line: string, seat: string, seatTitle?: string | null, kind: string, priority: "P0" | "P1" | "P2", detail: string, fullBody?: string, bad: boolean, threadId?: string, canAttach?: boolean, question?: import("./graph.js").SeatQuestion, proposal?: import("./threads.js").DecisionProposal, join?: import("./threads.js").DecisionJoin }} OverlayBlocker */
@@ -404,7 +425,7 @@ export function createOverlayController(deps) {
     const blockers = [];
     /** @type {Set<string>} */
     const rawBlockerKeys = new Set();
-    /** @type {{ key: string, line: string, seat: string, title: string | null, host: string | null, state: string, ctx: number | null, isHub: boolean, device: string, obj: Record<string, unknown> }[]} */
+    /** @type {{ key: string, line: string, seat: string, title: string | null, host: string | null, state: string, ctx: number | null, ctxLabel: string, isHub: boolean, device: string, obj: Record<string, unknown> }[]} */
     const seats = [];
 
     const gov = deps.visibleDecisionInbox();
@@ -525,6 +546,7 @@ export function createOverlayController(deps) {
           host,
           state: st,
           ctx: context(o),
+          ctxLabel: contextReading(o)?.shortLabel ?? "",
           isHub: seatName === hub,
           device: dev,
           obj: o,
@@ -2101,7 +2123,7 @@ export function createOverlayController(deps) {
               key: inspTarget.key,
               title: inspTarget.title ?? "",
               state: inspTarget.state,
-              ctx: inspTarget.ctx ?? "",
+              ctx: `${inspTarget.ctx ?? ""}|${inspTarget.ctxLabel}`,
               txLen: inspTx.length,
               txLast: inspLastTx
                 ? `${inspLastTx.at}|${inspLastTx.kind}|${inspLastTx.tool ?? ""}|${inspLastTx.text.length}`
@@ -2125,7 +2147,9 @@ export function createOverlayController(deps) {
             replyKey: state.replyKey,
             kbIdx: state.kbIdx,
             bKeys: blockers.map((b) => `${b.key}:${b.seatTitle ?? ""}`),
-            sKeys: seats.map((s) => `${s.key}:${s.title ?? ""}:${s.state}:${s.ctx ?? ""}`),
+            sKeys: seats.map(
+              (s) => `${s.key}:${s.title ?? ""}:${s.state}:${s.ctx ?? ""}|${s.ctxLabel}`,
+            ),
           });
 
       if (force || (!activeInList && listSig !== state.lastListSig)) {
@@ -2155,6 +2179,7 @@ export function createOverlayController(deps) {
               : null;
           const txItems = normalizeTranscript(sigObj?.["transcript"]).slice(-14);
           const sHealth = s.ctx !== null ? contextHealth(s.ctx) : null;
+          const sReading = contextReading(s.obj);
           const matchingBlocker = blockers.find((b) => b.line === s.line && b.seat === s.seat);
 
           const wrap = document.createElement("div");
@@ -2181,9 +2206,7 @@ export function createOverlayController(deps) {
             dot,
             t("span", s.title ?? `@${s.seat}`, { className: "ov-insp-title" }),
             t("span", `@${s.seat}`, { className: "ov-insp-handle" }),
-            ...(sHealth !== null
-              ? [t("span", `${sHealth.pct}%`, { className: `ov-ctx-pill is-${sHealth.tier}` })]
-              : []),
+            ...makeOverlayCtxPills(sHealth, sReading),
           );
 
           const headActs = document.createElement("div");
@@ -2665,6 +2688,7 @@ export function createOverlayController(deps) {
                 triggerJelly();
               };
               const sHealth = s.ctx !== null ? contextHealth(s.ctx) : null;
+              const sReading = contextReading(s.obj);
               const here = !isElsewhereUnnamed(s.obj);
               if (here && s.state === "working") {
                 const stopBtn = document.createElement("button");
@@ -2772,9 +2796,7 @@ export function createOverlayController(deps) {
                 t("span", subMeta, {
                   className: `ov-row-text${s.title ? " is-handle" : ""}`,
                 }),
-                ...(sHealth !== null
-                  ? [t("span", `${sHealth.pct}%`, { className: `ov-ctx-pill is-${sHealth.tier}` })]
-                  : []),
+                ...makeOverlayCtxPills(sHealth, sReading),
                 acts,
               );
               row.append(mainRow);

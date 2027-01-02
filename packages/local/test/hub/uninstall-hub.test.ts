@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { describe, it, type TestContext } from "node:test";
 import { EXIT } from "../../src/cli/command.ts";
 import { hubGoes } from "../../src/cli/commands/uninstall.ts";
@@ -18,7 +19,7 @@ import { writeLastBackup } from "../../src/hub/lan/last-backup.ts";
 import { processAlive } from "../../src/local/lock.ts";
 import { Sandbox, writeFileSync } from "../helpers.ts";
 import { confirmJwk } from "./confirm-jwk.ts";
-import { computer } from "./lan-network.ts";
+import { computer, joinTo } from "./lan-network.ts";
 
 // batolin uninstall on a LAN hub's computer (4.13, 5.11): it says the computer is the hub and
 // what uninstalling it means, recommends handing it over, stops the hub's process with the local
@@ -63,7 +64,7 @@ describe("uninstall on a LAN hub's computer (5.11)", () => {
     const moved = hubGoes(sb.home, away("moved"));
     assert.match(
       moved,
-      /The network goes on with the hub on "mini"\. A device that has not gone over yet no longer learns here where it went, and has to join again$/,
+      /The network goes on with the hub on "mini"\. A computer that has not gone over yet no longer learns here where it went, and has to join again$/,
     );
     assert.doesNotMatch(moved, /ends|backup/);
     assert.ok(hubGoes(sb.home, away("moved", null)).includes("B".repeat(43)));
@@ -91,7 +92,7 @@ describe("uninstall on a LAN hub's computer (5.11)", () => {
     const standing = (await hubStatus(dir)) as HubStatus;
     const goes = (s: HubStatus | null = standing) => hubGoes(sb.home, s);
     const at = "2026-01-02T10:00:00.000Z";
-    assert.match(goes(), /ends for good, as there is no backup of it\. Every device/);
+    assert.match(goes(), /ends for good, as there is no backup of it\. Every computer/);
     writeLastBackup(dir, { at, fingerprint });
     const back = (file = "that file") =>
       new RegExp(
@@ -111,8 +112,29 @@ describe("uninstall on a LAN hub's computer (5.11)", () => {
     rmSync(inside);
     writeLastBackup(dir, { at, fingerprint, path: inside });
     assert.match(goes(), back(), "moved away already");
-    writeLastBackup(dir, { at, fingerprint: "B".repeat(43), path: outside });
-    assert.match(goes(), /for good, as the backups of it were made before its certificate/);
+    // Made before its certificate changed: it brings less back, and only where the file still is.
+    const before = (path?: string) => {
+      const said = { at, fingerprint: "B".repeat(43), ...(path === undefined ? {} : { path }) };
+      writeLastBackup(dir, said);
+      return goes();
+    };
+    const less =
+      /is from before its certificate changed\. If you still have that file(.*) and its passphrase, it brings back accounts, lines and rules as they were then, and every computer has to join again\. To back it up now: batolin hub backup <file>/;
+    assert.equal(less.exec(before())?.[1], "");
+    assert.equal(less.exec(before(outside))?.[1], ` (${outside})`);
+    assert.doesNotMatch(goes(), /goes too/);
+    const gone = before(inside);
+    assert.doesNotMatch(gone, less);
+    assert.ok(
+      gone.includes(`that file is not at ${inside} now: unless you have it elsewhere, nothing`),
+    );
+    writeFileSync(inside, "");
+    assert.match(before(inside), less);
+    assert.ok(
+      goes().endsWith(
+        `\n     the backup at ${inside} is in it, and goes too: copy it elsewhere first`,
+      ),
+    );
   });
 
   // Fails if it does not say this computer is the hub (every other device losing its hub) and
@@ -123,11 +145,13 @@ describe("uninstall on a LAN hub's computer (5.11)", () => {
     const done = await uninstall(["--yes", "--purge", "--force"]);
     assert.match(
       done.stdout,
-      /this computer is the LAN hub: uninstalling it leaves every other device without its hub/,
+      /this computer is the LAN hub: uninstalling it leaves every other computer without its hub/,
     );
     assert.match(done.stdout, /hand it over first: batolin hub handover <device>/);
     assert.match(done.stdout, /stop the LAN hub's process/);
     assert.match(done.stdout, /keep the data directory .*--purge-hub deletes it too/);
+    assert.match(done.stdout, /^the LAN hub is stopped \(its data kept\)$/m);
+    assert.doesNotMatch(done.stdout, /is deleted, for good|Lines that are on a hub go on/);
     assert.equal(processAlive(pid), false, "the hub's process stopped");
     assert.ok(
       existsSync(join(hubDir(box.home), "hub.json")) || existsSync(hubDir(box.home)),
@@ -142,6 +166,42 @@ describe("uninstall on a LAN hub's computer (5.11)", () => {
     };
     assert.deepEqual(result.hub, { stopped: true, kept: true });
     assert.equal(result.data_dir.deleted, false);
+  });
+
+  // Fails if this computer is revoked on its own hub though both stay (#1291): the hub refuses it
+  // for the administrator's last device, which made uninstall fail; with another device of the
+  // administrator's it goes through, and the next start finds itself revoked. Or if its key or its
+  // registration is not there for that start.
+  it("--purge alone: not revoked on its own hub, whatever other devices there are", {
+    timeout: 120_000,
+  }, async (t) => {
+    const { box, uninstall } = await hubComputer(t);
+    const files = ["device-key.json", "cloud.json"].map((f) => join(box.home, f));
+    const before = files.map((f) => readFileSync(f, "utf8"));
+    const last = await uninstall(["--yes", "--purge", "--json"]);
+    const result = JSON.parse(last.stdout.trim().split("\n").at(-1) as string);
+    assert.equal(result.revoke, null, last.stdout);
+    assert.doesNotMatch(last.stdout + last.stderr, /revoke this computer|not submitted/);
+    assert.equal(last.code, EXIT.ok, last.stderr);
+    assert.deepEqual(
+      files.map((f) => readFileSync(f, "utf8")),
+      before,
+    );
+
+    // Another device of the administrator's: nothing would hold the hub back.
+    const again = await hubComputer(t);
+    const laptop = await computer(t, "laptop");
+    const port = Number(new URL(again.box.cloudFile()?.origin ?? "").port);
+    await joinTo(again.box, laptop, port, "laptop");
+    const forced = await again.uninstall(["--yes", "--purge", "--force"]);
+    assert.doesNotMatch(forced.stdout + forced.stderr, /revoke this computer|WARNING/);
+    const db = new DatabaseSync(join(hubDir(again.box.home), "control.db"), { readOnly: true });
+    t.after(() => db.close());
+    const asked = db.prepare("SELECT count(*) AS n FROM proposals WHERE kind = 'device.revoke'");
+    assert.deepEqual({ ...asked.get() }, { n: 0 });
+    // By number: the hub's own computer is there by this machine's name.
+    const left = db.prepare("SELECT count(*) AS n FROM devices WHERE revoked_at IS NULL").get();
+    assert.deepEqual({ ...left }, { n: 2 });
   });
 
   // Fails if --purge --purge-hub does not delete the data directory, the hub's data with it, once
@@ -159,6 +219,14 @@ describe("uninstall on a LAN hub's computer (5.11)", () => {
       /the LAN hub's data \(hub\/\) with it: the network ends for good, as there is no backup of it/,
     );
     assert.doesNotMatch(done.stdout, /takeover/);
+    // What the next step deletes is not said to stay.
+    assert.match(done.stdout, /stop the LAN hub's process\n/);
+    assert.doesNotMatch(done.stdout, /stays as it is|its data kept/);
+    assert.match(done.stdout, /^the LAN hub is stopped$/m);
+    assert.match(done.stdout, /2\. revoke this computer on its hub/, "as before");
+    // Its own hub goes with it: no line goes on there.
+    assert.match(done.stdout, /^With --purge, .* is deleted, for good/);
+    assert.doesNotMatch(done.stdout, /Lines that are on a hub go on/);
     assert.equal(processAlive(pid), false, "the hub's process stopped");
     assert.equal(existsSync(box.home), false, "deleted");
   });

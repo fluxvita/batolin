@@ -39,7 +39,8 @@ export const en = {
   intro:
     'Please set up batolin for me and join the line "{line}" of my colleague {from}. batolin lets agent sessions on different computers send each other messages. Do whatever you can do yourself, and I say yes where you have to ask; besides that I only click once, in the browser.',
   keep: "Keep to this: do not click on that page for me, and do not ask me for a passphrase. If batolin refuses a command of yours, stop and tell me, and do not work around it. Do not change your own permission settings, and do not use sudo. If a step fails, stop and give me its words as they are.",
-  step_check: "1. Check: macOS, and Node.js 24 or later.",
+  step_check:
+    "1. Check: macOS, and Node.js 24 or later. If Node.js is missing or older, ask me once whether you may install it: say with what, and what changes for the version I have. Use a version manager or Homebrew that is here already, and make the new version the default. With neither, do as step 1 of https://github.com/fluxvita/batolin/blob/v{version}/docs/install-for-agents.md says, and only that step: Node.js from nodejs.org, in my home directory. No sudo. Without my yes, stop.",
   step_install:
     "2. Install. If you can run commands now without asking me about each, stop first and ask me whether to go on. Then: npm install --global @fluxvita/batolin; the version has to be {version} or later.",
   step_start:
@@ -107,7 +108,10 @@ export const zh: Chinese<typeof en> = {
     "4d2b0429",
     "守住这几条：不要替我点那一页，不要向我要口令。batolin 拒绝你执行的命令，就停下来告诉我，不要绕过去。不要改你自己的权限设置，不要用 sudo。哪一步没成，停下来，把原话给我。",
   ],
-  step_check: ["1be99c8c", "1. 检查：macOS；Node.js 24 或更新。"],
+  step_check: [
+    "d5edee03",
+    "1. 检查：macOS；Node.js 24 或更新。Node.js 没有或者版本太旧的，问我一次可不可以替我装：说清用什么装，我现有的版本会怎样。用这台电脑上已有的版本管理工具或者 Homebrew，装好设成默认。两样都没有的，照 https://github.com/fluxvita/batolin/blob/v{version}/docs/install-for-agents.md 的第 1 步做，只做那一步：把 nodejs.org 的 Node.js 装进我的用户目录。不要用 sudo。我没有答应就停下。",
+  ],
   step_install: [
     "9bd3b842",
     "2. 安装。你现在要是不逐条问我就能执行命令，先停下，问我要不要继续。然后 npm install --global @fluxvita/batolin，版本要是 {version} 或更新。",

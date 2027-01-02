@@ -27,8 +27,9 @@ import { markersIn } from "../markers.ts";
 import type { Conn, RequestContext, StreamHandler } from "./connections.ts";
 import { formatRetrieved, partOf, shortIds } from "./format.ts";
 import { GivenMarkers } from "./given-markers.ts";
+import type { HoursGate } from "./hours.ts";
 import { notTheMarker, resolveMessageId } from "./message-ids.ts";
-import { type RulesSource, waitingMode } from "./messages.ts";
+import { type RulesSource, waitingMode, waitsFor } from "./messages.ts";
 import { mayRead } from "./seat-gate.ts";
 import { ownSetupEvent, type SessionOf } from "./setup.ts";
 import type { Stage } from "./store/messaging.ts";
@@ -36,7 +37,14 @@ import type { RunEvent, Store, StoredMessage } from "./store/store.ts";
 import { type HeldBy, type UsageLimits, wakes } from "./usage.ts";
 
 /** queue.list's stage values (4.14). `hold` is derived, never stored. */
-export const QUEUE_STAGES = ["queued", "hold", "handed", "unconfirmed", "failed"] as const;
+export const QUEUE_STAGES = [
+  "closed",
+  "queued",
+  "hold",
+  "handed",
+  "unconfirmed",
+  "failed",
+] as const;
 export type QueueStage = (typeof QUEUE_STAGES)[number];
 
 /**
@@ -72,6 +80,8 @@ export interface QueriesOptions {
   rules: RulesSource;
   /** Which limit holds a message back (4.10); absent, none does. */
   usage?: Pick<UsageLimits, "heldBy">;
+  /** The hours without work (0061): what waits for them is said to. */
+  hours?: Pick<HoursGate, "holds" | "of">;
   /** Brings a line in step with its rules before its queues are read (Messages.sync). */
   sync: (line: string) => void;
   now?: () => number;
@@ -343,6 +353,7 @@ export class Queries {
     this.o.sync(line);
     const caps = record?.instance?.capabilities;
     const begun = store.begun.has(line, seat);
+    const opening = store.begun.opening(line, seat);
     const stages: Stage[] = ["queued", "handed", "unconfirmed", "failed"];
     const known = new Map<string, HeldBy | null>();
     const heldBy = (sender: string) => {
@@ -362,12 +373,28 @@ export class Queries {
       const seen = this.sight(caller, message);
       if (seen === "none") return [];
       const mode = d.modeUsed ?? waitingMode(caps, d.ceiling, begun);
+      if (d.stage === "queued" && this.o.hours?.holds(line, seat, d.sender) === true) {
+        const until = this.o.hours.of(line, seat).until;
+        return [
+          {
+            message: seen === "full" ? message : envelope(message),
+            ...{
+              stage: "closed",
+              mode,
+              until: until === null ? null : new Date(until).toISOString(),
+            },
+          },
+        ];
+      }
       const stage: QueueStage =
         d.stage === "queued" && mode === "hold" ? "hold" : (d.stage as QueueStage);
       const shown = seen === "full" ? message : envelope(message);
       // Only what would wake the seat now, but for a limit (4.6 item 5).
       const held = d.stage === "queued" && mode !== null && wakes(mode) ? heldBy(d.sender) : null;
-      if (held === null) return [{ message: shown, stage, mode }];
+      if (held === null) {
+        const waits_for = d.stage === "queued" ? waitsFor(caps, d.ceiling, begun, opening) : null;
+        return [{ message: shown, stage, mode, ...(waits_for === null ? {} : { waits_for }) }];
+      }
       const { limit, max, resets_at } = held;
       return [{ message: shown, stage, mode, limited_by: limit, max, resets_at }];
     });

@@ -45,6 +45,7 @@ import { hubDir } from "../../hub/lan/control.ts";
 import { readHub } from "../../hub/lan/hub-data.ts";
 import type { LocalStatus } from "../../local/admin.ts";
 import { goneHost } from "../../local/host-exe.ts";
+import type { HoursView } from "../../local/hours-requests.ts";
 import {
   type Guarded,
   guardedBy,
@@ -52,6 +53,7 @@ import {
   sandboxCovers,
 } from "../../local/sandbox-cover.ts";
 import { builtinSeatFacts } from "../../local/seat-session.ts";
+import { readPasskey, SETUP_PASSKEY } from "../../local/setup-passkey.ts";
 import type { RunEvent } from "../../local/store/store.ts";
 import type { WildcardStatus } from "../../local/wildcard.ts";
 import { NO_BATOLIN, type SandboxFacts, writingSandbox } from "../../local/writable.ts";
@@ -64,6 +66,7 @@ import {
   validateConfig,
 } from "../../protocol/config.ts";
 import { seen } from "../../seen.ts";
+import { SETUP_ANSWERS, saidNo } from "../../setup-answers.ts";
 import { VERSION } from "../../version.ts";
 import { type PluginState, pluginState } from "../antigravity-plugin.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
@@ -101,6 +104,7 @@ import { blockedFinding, blockPasses } from "../reply-blocked.ts";
 import { isSession } from "../setup-run.ts";
 import { type SkillState, skillState } from "../skill.ts";
 import { startFailure, turnStopped, waitingForSession } from "../text.ts";
+import { NOT_BY_NAME, unclaimedNames } from "../unclaimed-names.ts";
 import { paint, personLooks, signOf, waiting } from "../waiting.ts";
 import { waitingInviteLine, waitingInvites } from "../waiting-invites.ts";
 import { inARow, type Language, type Ours, ours } from "../words/catalogue.ts";
@@ -110,6 +114,7 @@ import { geminiConfigDir } from "./antigravity-setup.ts";
 import { deviceKeyIn, deviceKeyJson, deviceKeyText } from "./device.ts";
 import { doctorProbe } from "./doctor-probe.ts";
 import { type ConfiguredAccounts, hookDirs, hookOwner } from "./hook-setup.ts";
+import { ignoredHours, longWaits } from "./hours.ts";
 import { type CheckResult, formatProblems } from "./rules.ts";
 
 /** An online adapter as local.status gives it (4.14), with the fields doctor reads. */
@@ -494,6 +499,34 @@ export function dayCheck(language: Language, line: string, objects: readonly obj
       }),
     },
   ];
+}
+
+/** The hours without work; null of an earlier batolin, which has none. */
+async function hoursThere(client: Client): Promise<HoursView | null> {
+  try {
+    return (await client.request("hours.get")) as HoursView;
+  } catch (err) {
+    if (err instanceof RequestError) return null;
+    throw err;
+  }
+}
+
+/** What is set of them and is not in effect (4.13, 0061): its person counts on it. */
+async function ignoredCheck(client: Client, language: Language): Promise<Finding[]> {
+  const h = await hoursThere(client);
+  return (h === null ? [] : ignoredHours(h, language)).map((message) => ({
+    ...{ level: "warning", code: "hours_ignored", host: "local", message },
+  }));
+}
+
+/** The seats of the line whose messages have waited long, as they take no work (4.13, 0061). */
+async function longCheck(client: Client, line: string, language: Language): Promise<Finding[]> {
+  const h = await hoursThere(client);
+  if (h === null) return [];
+  const waiting_long = h.waiting_long.filter((w) => w.line === line);
+  return longWaits({ ...h, waiting_long }, language).map((message) => ({
+    ...{ level: "warning", code: "hours_long", host: line, message },
+  }));
 }
 
 /** Whether a session's name is a seat's, `<line>:<seat>` (4.2). */
@@ -1274,6 +1307,31 @@ export function findingLine(language: Language, c: Check): string {
 const lineOf = (language: Language, c: Check) =>
   seen(doctorWords(language)(c.level, { text: c.message }));
 
+/** rules.check's problems as findings, a draft unlike the rules in effect in `language`'s words. */
+function rulesFindings(problems: CheckResult["problems"], language: Language): Check[] {
+  const say = doctorWords(language);
+  return rulesChecks({ problems }).map((c, i) => {
+    const drift = problems[i]?.drift;
+    if (drift === undefined) return c;
+    const upstream = ours(upstreamSaid(language, drift.at));
+    const keys = inARow(drift.keys, language);
+    const its = { upstream, line: drift.line, keys };
+    return { ...c, message: say(drift.behind ? "draft_behind" : "draft_differs", its) };
+  });
+}
+
+/** The drafts unlike the rules in effect, a line each, then what to do, once for all of them. */
+function draftLines(drafts: CheckResult["problems"], language: Language): string[] {
+  const say = doctorWords(language);
+  const first = drafts[0]?.drift;
+  if (first === undefined) return [];
+  return [
+    ...rulesFindings(drafts, language).map((c) => findingLine(language, c)),
+    ...(drafts.some((p) => p.drift?.behind === false) ? [say("draft_push")] : []),
+    say("draft_pull", { upstream: ours(upstreamSaid(language, first.at)) }),
+  ];
+}
+
 /** The page a person reads, whole. */
 export function doctorPage(
   language: Language,
@@ -1283,6 +1341,13 @@ export function doctorPage(
   const adapters = local.adapters ?? [];
   const builtins = local.builtin_adapters ?? [];
   const counts = countLevels(checks);
+  const drafts = rules.problems.filter((p) => p.drift !== undefined);
+  const others = rules.problems.filter((p) => p.drift === undefined);
+  // The rules checker says the others in English; that there is none has been said.
+  const othersSaid =
+    others.length === 0 && (language === "zh" || drafts.length > 0)
+      ? []
+      : formatProblems({ ...rules, problems: others }).split("\n");
   /** A state in the page's language; one this command does not know, as it is. */
   const word = (of: "state" | "builtin", state: string) => {
     const key = `${of}_${state}`;
@@ -1302,13 +1367,8 @@ export function doctorPage(
     // Unusable, it is among the findings below, as an error.
     ...(device.kind === "unusable" ? [] : [deviceKeyText(language, device)]),
     say(cloud?.mode === "lan" ? "hub_is" : "cloud_is", { state }),
-    say(rules.ok ? "rules_ok" : "rules_problems"),
-    // The rules checker says each in English; that there is none has been said.
-    ...(language === "zh" && rules.problems.length === 0
-      ? []
-      : formatProblems(rules)
-          .split("\n")
-          .map((l) => `  ${l}`)),
+    say(rules.ok ? (drafts.length > 0 ? "rules_drafts" : "rules_ok") : "rules_problems"),
+    ...[...draftLines(drafts, language), ...othersSaid].map((l) => `  ${l}`),
     ...builtins.map(({ host, state, pid }) =>
       pid === null
         ? say("builtin_is", { host, state: word("builtin", state) })
@@ -1546,6 +1606,13 @@ export async function doctorReport(
     });
   }
 
+  // Named as seats were made once, where names make none (4.2): or it looks broken.
+  for (const { host, name, reason } of unclaimedNames(local)) {
+    if (reason !== NOT_BY_NAME) continue;
+    const message = doctorWords(language)("not_by_name", { name: shown(name) });
+    checks.push({ level: "info", code: "not_by_name", host, message });
+  }
+
   // Sessions that joined a seat and are not that seat (4.2): one whose seat went to another is
   // nothing wrong.
   for (const r of joinsRefused(local)) {
@@ -1612,6 +1679,25 @@ export async function doctorReport(
   for (const message of hookEntryProblems(language, own.home)) {
     checks.push({ level: "warning", code: "hook_entry", host: "claude-code", message });
   }
+  // Always said: a program of the same user could have registered one of its own (8.2).
+  const passkey = readPasskey(join(own.home, SETUP_PASSKEY));
+  if (passkey !== null) {
+    const file = seen(join(own.home, SETUP_PASSKEY));
+    const unread = "why" in passkey;
+    checks.push({
+      ...{ level: unread ? "warning" : "info", code: "setup_passkey", host: "batolin" },
+      message: unread
+        ? say("setup_passkey_unread", { file, why: shown(passkey.why) })
+        : say("setup_passkey", { time: localTime(passkey.made * 1000) }),
+    });
+  }
+  // What was said no to on the page after setup (4.13): not known, nobody is asked.
+  const said = saidNo(own.home);
+  if ("why" in said) {
+    const file = seen(join(own.home, SETUP_ANSWERS));
+    const message = say("setup_answers", { file, why: shown(said.why) });
+    checks.push({ level: "warning", code: "setup_answers", host: "batolin", message });
+  }
 
   // Each line's state objects (each line asked as that line): the seat checks (4.11), and on
   // lines on the cloud the declared seats that could not be registered (4.13).
@@ -1674,6 +1760,7 @@ export async function doctorReport(
       if (e?.message !== undefined) causes.set(seatKey(line, o.seat), e.message);
     }
     checks.push(...dayCheck(language, line, objects));
+    checks.push(...(await longCheck(there, line, language)));
     checks.push(
       ...seatChecks(
         language,
@@ -1726,6 +1813,8 @@ export async function doctorReport(
       }),
     });
   }
+
+  checks.push(...(await ignoredCheck(client, language)));
 
   // Declared here, the name another device's: the seat's state is that device's, so this is
   // told apart from the lines' state objects (4.14 declared_elsewhere).
@@ -1865,7 +1954,7 @@ export async function doctorReport(
           },
         ]
       : []),
-    ...rulesChecks(rules),
+    ...rulesFindings(rules.problems, language),
     ...connectionChecks(language, local.connections),
     ...checks,
   ];

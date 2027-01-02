@@ -608,6 +608,7 @@ export function createSeatRebindController(deps) {
           if (
             guard.protected ||
             seatBrief?.actions.protected_on_page === true ||
+            errMsg.includes("hand it off in a terminal") ||
             errMsg.includes("its session is changed in a terminal")
           ) {
             renderTerminalOnly(

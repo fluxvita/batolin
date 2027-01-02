@@ -34,9 +34,13 @@ export const CONFIG_REQUESTS: ReadonlySet<string> = new Set([
   "seat.remove",
   "account.add",
   "account.remove",
+  "hours.set",
+  "hours.now",
   "line.use",
   "setup.record",
   "local.stop",
+  // Changes nothing itself; the page it has opened does (4.13 "装好以后的一页").
+  "setup.ask",
 ]);
 
 /** The built-in adapters' own word, for while theirs is not online (4.13). */

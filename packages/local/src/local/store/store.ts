@@ -12,6 +12,7 @@ import { CloudNotices } from "./cloud-notices.ts";
 import { DeclaredNames } from "./declared-names.ts";
 import { Descriptions } from "./descriptions.ts";
 import { ForPerson } from "./for-person.ts";
+import { KeptHours } from "./hours.ts";
 import { HubSettings } from "./hub-settings.ts";
 import { Identities } from "./identities.ts";
 import { Joins } from "./joins.ts";
@@ -80,6 +81,14 @@ export interface StoredMessage {
   redelivered?: boolean;
 }
 
+/**
+ * Durable accept-time sender provenance recorded on `messages` (8.2): distinguishes messages
+ * published locally on this device (`local`), relayed messages proven at ingress to belong to this
+ * device's user (`relayed_own`), and relayed messages from collaborators or unverified senders
+ * (`relayed_other`). Stored apart from `StoredMessage` (the 4.14 wire shape); NULL on legacy rows.
+ */
+export type MessageProvenance = "local" | "relayed_own" | "relayed_other";
+
 /** What a message counts for in a queue (4.10): its body and its parts (0059). */
 export const messageBytes = (m: Pick<StoredMessage, "body" | "parts">): number =>
   Buffer.byteLength(m.body) + partsBytes(m.parts ?? []);
@@ -126,6 +135,9 @@ export interface RunEvent {
   outcome?: "intended" | "failed";
   /** `setup` events with outcome failed: the command line's own words. */
   message?: string;
+  /** `setup` events of what a person answered after setup (4.13): where, and who had them asked. */
+  answered?: "page" | "terminal";
+  asked_by?: Exclude<SetupCaller, "operator" | "batolin">;
   /** In log.query and log.follow only: an event too large for a frame, given as its stub. */
   truncated?: true;
 }
@@ -147,7 +159,16 @@ export interface SetupAccount {
   action: "add" | "remove";
 }
 
-const SETUP_FIELDS = ["caller", "command", "files", "accounts", "outcome", "message"] as const;
+const SETUP_FIELDS = [
+  "caller",
+  "command",
+  "files",
+  "accounts",
+  "outcome",
+  "message",
+  "answered",
+  "asked_by",
+] as const;
 
 export interface StoreOptions {
   /** The clock (tests). */
@@ -190,8 +211,12 @@ export class Store {
   readonly reportedModes: ReportedModes;
   /** What each seat was when last looked at for running commands unasked (unasked.ts). */
   readonly unasked: Setting;
+  /** Whether sessions are seats by their names (4.2): `{off: true}` in a store made since. */
+  private readonly names: Setting;
   /** Which sessions have begun a turn (#1154). */
   readonly begun: Begun;
+  /** The hours without work, as set (4.13, 0061). */
+  readonly hours: KeptHours;
   /** The digests in the place of start.env's values, and clearing the old values away (4.8). */
   readonly startValues: StartValues;
   /** The launcher's records (4.8). */
@@ -246,8 +271,10 @@ export class Store {
     this.windowListens = new WindowListens(db);
     this.presence = new PresenceRow(db);
     this.begun = new Begun(db, this.identities);
+    this.hours = new KeptHours(db);
     this.reportedModes = new ReportedModes(db, this.identities);
     this.unasked = new Setting(db, "unasked");
+    this.names = new Setting(db, "names");
     this.messaging = new Messaging(db, now);
     this.forPerson = new ForPerson(db);
     this.descriptions = new Descriptions(db);
@@ -264,6 +291,7 @@ export class Store {
     this.identities.orphanLeftoverLaunches();
     this.stmt = {
       messageById: db.prepare("SELECT * FROM messages WHERE id = ?"),
+      messageProvenanceById: db.prepare("SELECT provenance FROM messages WHERE id = ?"),
       seenId: db.prepare("SELECT ts FROM seen_ids WHERE id = ?"),
       insertSeen: db.prepare(
         "INSERT INTO seen_ids (id, ts) VALUES (?, ?) ON CONFLICT (id) DO UPDATE SET ts = excluded.ts",
@@ -274,8 +302,9 @@ export class Store {
       ),
       insertMessage: db.prepare(
         `INSERT INTO messages (id, line, ts, subject, from_kind, from_name, from_instance, origin,
-           deliver, reply_to, refs, author, dedup_key, body, redelivered, sig, urgent, mark, parts, also_to)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           deliver, reply_to, refs, author, dedup_key, body, redelivered, sig, urgent, mark, parts,
+           also_to, provenance)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       ),
       upsertDedup: db.prepare(
         `INSERT INTO dedup (line, source, subject, dedup_key, message_id, ts) VALUES (?, ?, ?, ?, ?, ?)
@@ -311,6 +340,9 @@ export class Store {
       afterCheck: () => storeFaults.afterCheck?.(),
       withMigration: (raw, v) => {
         if (v === START_VALUES_INDEX + 1) takeOutValues(raw, isNew);
+        // Made just now: nobody here has seats by their sessions' names. An earlier one is not
+        // marked. With the last step, in its transaction: never one that is new and not marked.
+        if (isNew && v === MIGRATIONS.length) new Setting(raw, "names").write({ off: true });
       },
       midMigration: (v) => storeFaults.midMigration?.(v),
     });
@@ -321,6 +353,11 @@ export class Store {
       db.close();
       throw error;
     }
+  }
+
+  /** Whether a session is a seat by its name where config.json does not say (4.2, 4.15 `claim`). */
+  byName(): boolean {
+    return this.names.read<unknown>()["off"] !== true;
   }
 
   close(): void {
@@ -342,9 +379,10 @@ export class Store {
     events: readonly RunEvent[] = [],
     /** More writes of the same message's acceptance, in its transaction (not for a duplicate). */
     also?: () => void,
+    provenance: MessageProvenance | null = null,
   ): { id: string; duplicate: boolean } {
     const result = this.transaction(() => {
-      const r = this.acceptInTransaction(message, deliveries, events);
+      const r = this.acceptInTransaction(message, deliveries, events, provenance);
       if (!r.duplicate) also?.();
       if (!r.duplicate) storeFaults.midAccept?.();
       return r;
@@ -361,6 +399,7 @@ export class Store {
     message: StoredMessage,
     deliveries: readonly NewDelivery[] = [],
     events: readonly RunEvent[] = [],
+    provenance: MessageProvenance | null = null,
   ): { id: string; duplicate: boolean } {
     // `message.ts` is stored as given. On the local path (msg.publish) the local process fills
     // it with now() and never takes one from the client, so a local message is never too old;
@@ -394,6 +433,7 @@ export class Store {
       message.mark ?? null,
       message.parts === undefined ? null : JSON.stringify(message.parts),
       message.also_to === undefined ? null : JSON.stringify(message.also_to),
+      provenance,
     );
     this.forPerson.kept(message);
     // Arrival time, not the message's ts: a sender's slow clock cannot shorten the window.
@@ -602,7 +642,7 @@ export class Store {
     );
     const failed = await rows(
       `SELECT 'failed' AS what, updated AS ts FROM deliveries
-       WHERE line = ? AND stage = 'failed' AND queued_at >= ? AND sender <> 'system'`,
+       WHERE line = ? AND stage = 'failed' AND queued_at >= ? AND sender NOT GLOB 'system*'`,
       ...[line, from],
     );
     const gone = await rows(
@@ -686,6 +726,15 @@ export class Store {
     return row === undefined ? null : toMessage(row);
   }
 
+  /** Recorded accept-time provenance for `id`, or null when unrecorded/missing (8.2). */
+  messageProvenance(id: string): MessageProvenance | null {
+    const row = this.stmt["messageProvenanceById"]?.get(id) as
+      | { provenance: string | null }
+      | undefined;
+    const p = row?.provenance;
+    return p === "local" || p === "relayed_own" || p === "relayed_other" ? p : null;
+  }
+
   /**
    * A message id as the text delivered into a session gives it (4.6 "短 id", decision record
    * 0037): the shortest suffix of at least 4 characters that no other message of `line` kept here
@@ -738,22 +787,41 @@ export class Store {
 
   /**
    * Recent non-system messages involving `seat` on `line`, newest first (seat.brief): sent by
-   * `seat`, addressed directly to `seat.<seat>`, or delivered to `seat`.
+   * `seat`, addressed directly to `seat.<seat>`, or delivered to `seat`. Uses bounded per-index
+   * subqueries (`messages_by_subject`, covering `deliveries_by_seat_msg`, covering
+   * `messages_by_from`) materialized into a small candidate set (`<= 3 * limit` rows) before
+   * deduplication and PK lookup so none of the three subqueries ever triggers a table scan or a
+   * temp B-tree sort.
    */
   recentSeatMessages(line: string, seat: string, limit: number): StoredMessage[] {
     if (limit <= 0) return [];
     const rows = this.db
       .prepare(
-        `SELECT m.* FROM messages m
-         WHERE m.line = ? AND m.from_kind != 'system'
-           AND (
-             (m.from_kind = 'seat' AND m.from_name = ?)
-             OR m.subject = ?
-             OR EXISTS (SELECT 1 FROM deliveries d WHERE d.message_id = m.id AND d.seat = ?)
+        `WITH cand(id) AS MATERIALIZED (
+           SELECT id FROM (
+             SELECT id FROM messages
+             WHERE line = ? AND subject = ? AND from_kind != 'system'
+             ORDER BY ts DESC, id DESC LIMIT ?
            )
+           UNION ALL
+           SELECT id FROM (
+             SELECT d.message_id AS id FROM deliveries d
+             WHERE d.line = ? AND d.seat = ? AND d.sender != 'system'
+             ORDER BY d.message_id DESC LIMIT ?
+           )
+           UNION ALL
+           SELECT id FROM (
+             SELECT id FROM messages
+             WHERE line = ? AND from_kind = 'seat' AND from_name = ?
+             ORDER BY ts DESC, id DESC LIMIT ?
+           )
+         )
+         SELECT m.* FROM (SELECT DISTINCT id FROM cand) c
+         CROSS JOIN messages m ON m.id = c.id
+         WHERE m.line = ? AND m.from_kind != 'system'
          ORDER BY m.ts DESC, m.id DESC LIMIT ?`,
       )
-      .all(line, seat, `seat.${seat}`, seat, limit) as Row[];
+      .all(line, `seat.${seat}`, limit, line, seat, limit, line, seat, limit, line, limit) as Row[];
     return rows.map(toMessage);
   }
 
@@ -851,6 +919,7 @@ export class Store {
     this.transaction(() => {
       const ts = new Date(this.now()).toISOString();
       const dropped = this.lineRemovals.clear(line);
+      this.hours.forget(line);
       for (const d of dropped) {
         this.insertEvent({
           ts,

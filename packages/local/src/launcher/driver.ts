@@ -185,6 +185,11 @@ export interface Usage {
   chargeStart(line: string, seat: string): void;
 }
 
+/** The hours without work (0061): whether batolin starts the seat of its own accord. */
+export interface StartHours {
+  startsNone(line: string, seat: string): boolean;
+}
+
 /** An instance on a declared seat that batolin did not start (a claimed session). */
 export interface ClaimedInstances {
   current(line: string, seat: string): string | null;
@@ -253,6 +258,7 @@ export interface LauncherOptions {
   ) => { env: Record<string, string>; left: string };
   idle?: IdleSource;
   wake?: WakeSource;
+  hours?: StartHours;
   usage?: Usage;
   claimed?: ClaimedInstances;
   /** Whether a host kind declared `instances: per_batch` (4.14); default never. */
@@ -577,17 +583,27 @@ export class Launcher implements AdapterListener {
   /**
    * `batolin seat start --new-session`: gives the seat's last session up, whose conversation is
    * not carried over, and starts afresh, whatever kept the seat down.
+   *
+   * Optional `beforeResume` runs after `resumeFailed` and `paused: true` are recorded and before
+   * `resumeSeat` pokes the planner, so a handoff brief can be queued without prematurely waking
+   * the previous session and is already in the queue when `resumeSeat` runs with `askedFor` set
+   * (covering both `on_message` seats during closed hours and `always` seats on first turn).
    */
-  startAfresh(line: string, seat: string): void {
+  startAfresh(line: string, seat: string, beforeResume?: () => void): void {
     const last = this.o.records.seat(line, seat).lastSession;
     this.o.records.updateSeat(line, seat, {
+      ...(beforeResume === undefined ? {} : { paused: true }),
       failed: null,
       failedAt: null,
       startFailed: null,
       ...(last === null ? {} : { resumeFailed: last.session_id }),
     });
     this.o.records.clearRestarts(line, seat);
-    this.resumeSeat(line, seat);
+    try {
+      beforeResume?.();
+    } finally {
+      this.resumeSeat(line, seat);
+    }
   }
 
   /**
@@ -883,6 +899,7 @@ export class Launcher implements AdapterListener {
           waiting: this.waiting.get(seatKey(line, name)) ?? null,
         },
         wake: d?.run === "on_message" && this.o.wake.canWake(line, name),
+        notNow: !this.askedFor.has(key) && this.o.hours?.startsNone(line, name) === true,
         // Its previous session (ended for a stale holder) still runs: waited for, then resumed.
         stoppingPrevious: l === null && stale.has(key),
       });

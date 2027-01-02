@@ -12,6 +12,7 @@ export const FRESH_START_CHOICE = "__fresh_start__";
 
 const UTF8_ENCODER = new TextEncoder();
 const SEAT_NAME_RE = /^[a-z0-9_-]{1,64}$/;
+const INVISIBLE_OR_SPACE_RE = /(?:\u200C|\u200D|\uFE0E|\uFE0F|\s)/gu;
 
 /** @param {string} tag @param {unknown} text @param {{ className?: string, multiline?: boolean }} [o] */
 function t(tag, text, o) {
@@ -378,7 +379,9 @@ export function utf8ByteLength(text) {
  *   expect_instance: string | null,
  *   identity: {
  *     title: string | null,
+ *     title_by: "person" | "session" | null,
  *     about: string | null,
+ *     about_by: "person" | "session" | null,
  *     declared: boolean,
  *     state: string,
  *   },
@@ -452,6 +455,8 @@ export function normalizeSeatBrief(raw) {
   const nonNegInt = (/** @type {unknown} */ v) =>
     typeof v === "number" && Number.isFinite(v) && v >= 0 ? Math.floor(v) : 0;
 
+  const byOf = (/** @type {unknown} */ v) => (v === "person" || v === "session" ? v : null);
+
   return {
     generated_at: typeof r["generated_at"] === "string" ? r["generated_at"] : "",
     line,
@@ -459,7 +464,9 @@ export function normalizeSeatBrief(raw) {
     expect_instance,
     identity: {
       title: typeof idObj["title"] === "string" ? idObj["title"] : null,
+      title_by: byOf(idObj["title_by"]),
       about: typeof idObj["about"] === "string" ? idObj["about"] : null,
+      about_by: byOf(idObj["about_by"]),
       declared: idObj["declared"] === true,
       state: typeof idObj["state"] === "string" ? idObj["state"] : "unknown",
     },
@@ -525,7 +532,7 @@ export function validateHandoffBriefDraft(briefText, sendBrief) {
   if (!sendBrief) {
     return { ok: true, bytes, overLimit: false, emptyWhenSending: false, message: null };
   }
-  if (briefText.trim() === "") {
+  if (briefText.replace(INVISIBLE_OR_SPACE_RE, "") === "") {
     return {
       ok: false,
       bytes,

@@ -13,23 +13,11 @@
 // neither starts the local process: without one, the caller is judged by the host session
 // variables in its environment (4.13 "命令行自己判断调用方").
 
-import {
-  closeSync,
-  constants,
-  copyFileSync,
-  fchmodSync,
-  fsyncSync,
-  lstatSync,
-  openSync,
-  readFileSync,
-  realpathSync,
-  renameSync,
-  rmSync,
-  statSync,
-  writeSync,
-} from "node:fs";
+import { lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { allowsBatolin } from "../../adapters/claude-code/allow-batolin.ts";
 import { HOST } from "../../adapters/claude-code/declaration.ts";
+import { backupName, realOrSame, writeDir } from "../../adapters/claude-code/settings-write.ts";
 import {
   ALLOW_RULE,
   entryHookSettings,
@@ -42,6 +30,7 @@ import {
   planHookUninstall,
   SettingsShapeError,
 } from "../../adapters/claude-code/user-settings.ts";
+import { ALLOWED_FILE, readAllowed, recordAllowed } from "../../allowed-record.ts";
 import { RequestError } from "../../client.ts";
 import { dataDirId, existingDataDirId } from "../../data-id.ts";
 import { readOwnFile } from "../../files.ts";
@@ -50,7 +39,6 @@ import { hookEntryPath, isHookEntryFile, readHookEntry } from "../../hook-entry.
 import { validateConfig } from "../../protocol/config.ts";
 import { seen } from "../../seen.ts";
 import { VERSION } from "../../version.ts";
-import { ALLOWED_FILE, readAllowed, recordAllowed } from "../allowed-record.ts";
 import { yesNo } from "../asking.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
 import { isSession, refuseSessionDir, SetupRecorder, setupConnection } from "../setup-run.ts";
@@ -127,15 +115,6 @@ export function refuseAllow(what: string): RequestError {
   });
 }
 
-/** Whether the settings of `dir` allow batolin's commands now. */
-export function allowsBatolin(dir: string): boolean {
-  try {
-    return hasAllowRule(readFileSync(join(dir, "settings.json"), "utf8"));
-  } catch {
-    return false;
-  }
-}
-
 /** One directory's plan: its result so far, and what to write when it is to be written. */
 export interface DirPlan {
   out: DirResult;
@@ -185,7 +164,8 @@ function accountDirs(ctx: CommandContext, accounts: readonly Account[]): (string
  * The configuration directories batolin's hooks go into by default (4.13 `hook install`), each
  * once by its real path: this command's own, then the accounts the adopted config.json has
  * batolin look for Claude Code sessions in (adapters.claude-code env, then scan; not written,
- * ~/.claude). Accounts only in a declared seat's start.env are not among them: those instances
+ * ~/.claude). Where ~/.claude is not among those and nothing names it, it is left alone (4.13
+ * `account rm`). Accounts only in a declared seat's start.env are not among them: those instances
  * get their hooks from the adapter (4.11). Without the accounts, only the first, and `note` says
  * why (`why`, when the caller knows it).
  */
@@ -202,7 +182,12 @@ export function hookDirs(
     note =
       "config.json is not adopted (batolin rules check says why): only this command's own configuration directory";
   } else {
-    found.push(...accountDirs(ctx, accounts));
+    const taken = accountDirs(ctx, accounts);
+    const own = found[0];
+    const named = (ctx.env["CLAUDE_CONFIG_DIR"] ?? "") !== "";
+    const among = (d: string) => taken.some((t) => t !== null && realOrSame(t) === realOrSame(d));
+    if (own != null && !named && !among(own)) found.pop();
+    found.push(...taken);
   }
   return { dirs: distinct(found.filter((d): d is string => d !== null)), note };
 }
@@ -247,38 +232,6 @@ export function distinct(dirs: string[]): string[] {
     kept.push(dir);
   }
   return kept;
-}
-
-/** `2026-12-07T15:05:05.123Z` as `20261207T150505Z`. */
-function stamp(now: Date): string {
-  return now
-    .toISOString()
-    .replace(/\.\d+Z$/, "Z")
-    .replaceAll(/[-:]/g, "");
-}
-
-/** Copies `file` to a new name beside it; returns that name. */
-/**
- * The name the copy of `file` is to take: the first free one, known before anything is written
- * so the setup record names it (4.13). writeDir copies to exactly it.
- */
-export function backupName(file: string, now: Date): string {
-  const base = `${file}.batolin-backup-${stamp(now)}`;
-  for (let n = 1; n <= 100; n++) {
-    const name = n === 1 ? base : `${base}-${n}`;
-    try {
-      lstatSync(name);
-    } catch {
-      return name;
-    }
-  }
-  throw new Error(`no free name for a copy of ${file}`);
-}
-
-/** Copies `file` to `name`, which must not exist (EEXIST: someone took it meanwhile). */
-function backUp(file: string, name: string): string {
-  copyFileSync(file, name, constants.COPYFILE_EXCL);
-  return name;
 }
 
 type Mode = "install" | "uninstall";
@@ -382,83 +335,6 @@ function planDir(dir: string, mode: Mode, own: HookOwner, allow: boolean): DirPl
   );
 }
 
-/** Run in tests between the checks and the write (a directory switched to a link meanwhile). */
-export const writeDirForTests: { beforeWrite?: (dir: string) => void } = {};
-
-/**
- * Writes one planned directory: a temporary file renamed over the settings file, after checking
- * the file is as it was read (the host may have written it meanwhile: nothing of that is
- * overwritten) and is still not a symbolic link, and keeping a copy of it. A failure is this
- * directory's alone.
- */
-export function writeDir(plan: DirPlan, backup: string | null): void {
-  const { out } = plan;
-  writeDirForTests.beforeWrite?.(out.config_dir);
-  const w = plan.write as NonNullable<DirPlan["write"]>;
-  const temp = join(out.config_dir, `.settings.json.batolin-${process.pid}.tmp`);
-  try {
-    rmSync(temp, { force: true });
-    const fd = openSync(
-      temp,
-      constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW,
-      w.mode,
-    );
-    try {
-      writeSync(fd, w.text);
-      // The file's own permissions (the umask would narrow what open gave).
-      fchmodSync(fd, w.mode);
-      fsyncSync(fd);
-    } finally {
-      closeSync(fd);
-    }
-    let now: string | null = null;
-    try {
-      now = readFileSync(out.settings, "utf8");
-    } catch (e) {
-      if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
-    }
-    if (now !== w.original) {
-      rmSync(temp, { force: true });
-      out.result = "failed";
-      out.message = "it changed while this ran; run it again";
-      return;
-    }
-    // Nor is a symbolic link put there meanwhile replaced (the read above followed it).
-    let link = false;
-    try {
-      link = lstatSync(out.settings).isSymbolicLink();
-    } catch (e) {
-      if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
-    }
-    if (link) {
-      rmSync(temp, { force: true });
-      out.result = "failed";
-      out.message = `it became a symbolic link while this ran; replacing it would break the link. ${plan.byHand ?? "Add the hooks yourself: `batolin hook print`"}`;
-      return;
-    }
-    // The directory still the one checked: none of its parts replaced by a link meanwhile (a
-    // session's checks were on this real path, 4.13).
-    let real: string | null = null;
-    try {
-      real = realpathSync.native(out.config_dir);
-    } catch {
-      // Gone.
-    }
-    if (real !== out.config_dir) {
-      rmSync(temp, { force: true });
-      out.result = "failed";
-      out.message = "the directory changed while this ran; run it again";
-      return;
-    }
-    if (w.original !== null && backup !== null) out.backup = backUp(out.settings, backup);
-    renameSync(temp, out.settings);
-  } catch (e) {
-    rmSync(temp, { force: true });
-    out.result = "failed";
-    out.message = `it could not be written: ${(e as Error).message}`;
-  }
-}
-
 /** The skill's line in a directory's text result, or null when there is nothing to say. */
 function skillLine(r: DirResult): string | null {
   if (r.skill === "unchanged" || (r.skill === "skipped" && r.result === "skipped")) return null;
@@ -484,15 +360,6 @@ export function isDirectory(dir: string): boolean {
     return statSync(dir).isDirectory();
   } catch {
     return false;
-  }
-}
-
-/** `dir`'s real path, or `dir` itself when it has none (not there). */
-export function realOrSame(dir: string): string {
-  try {
-    return realpathSync.native(dir);
-  } catch {
-    return dir;
   }
 }
 
@@ -789,6 +656,17 @@ async function runHooks(
       )
       .join("\n"),
   );
+  // An account is not out by this: start puts its hooks back (4.13).
+  if (mode === "uninstall" && given.length > 0 && values["setup-command"] === undefined) {
+    const read = configFileAccounts(own.home);
+    const taken = "accounts" in read ? accountDirs(ctx, read.accounts) : [];
+    const real = new Set(taken.flatMap((d) => (d === null ? [] : [realOrSame(d)])));
+    for (const r of results.filter((x) => real.has(x.config_dir))) {
+      ctx.stderr.write(
+        `${seen(r.config_dir)} is still taken in, and batolin start puts its hooks back. To take it out: batolin account rm <config directory>\n`,
+      );
+    }
+  }
   // A skill occupied or skipped is said and left for doctor; one that failed fails, as a hook.
   return results.some(
     (r) =>

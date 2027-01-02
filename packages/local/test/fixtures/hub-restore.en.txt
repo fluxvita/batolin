@@ -216,7 +216,7 @@ its certificate's code: 7Q2M4-XK9TD-0B6HR-W3ENV (batolin hub status shows it aga
 the hub that was here is put aside: <home>/hub.removed-1
 Yet to come: "laptop", "tablet". They follow by themselves within 30 days, once they are on and find it on the network, after looking for the old hub for 10 minutes; at once with batolin device connect on them, where you compare the code above.
 One that does not: batolin device rejoin <device> here, then batolin device join --lan 192.0.2.7:7443 --rejoin, on it.
-Backups made before are of no use any more. Make a new one now: batolin hub backup <file>
+Your computers would not follow a hub restored from an earlier backup. Make a new one now: batolin hub backup <file>
 
 # done, on a new computer, the old hub in other hands
 the hub is back, on this computer: 192.0.2.7 port 7443, epoch 2
@@ -230,11 +230,11 @@ Yet to come: "laptop", "tablet". They follow by themselves within 30 days, once 
 One connected to the other hub does not, and what it sends is read there. They are marked to join again, for 24 hours: until then the first of the two commands is not needed.
 One that does not: batolin device rejoin <device> here, then batolin device join --lan 192.0.2.7:7443 --rejoin, on it.
 Not yet done here: the hub on "mini" itself is yours to stop, or it runs again once that computer is on: batolin hub stop, on it. Then have it join yours, as any other
-Backups made before are of no use any more. Make a new one now: batolin hub backup <file>
+Your computers would not follow a hub restored from an earlier backup. Make a new one now: batolin hub backup <file>
 
 # done, from the hub put aside, no other device
 the hub is back, on this computer: 192.0.2.7 port 7443, epoch 2
 its certificate's code: 7Q2M4-XK9TD-0B6HR-W3ENV (batolin hub status shows it again)
 the hub that was here is put aside: <home>/hub.removed-1
 <home>/hub.superseded-1 still holds the old private key: delete it once you are sure
-Backups made before are of no use any more. Make a new one now: batolin hub backup <file>
+Your computers would not follow a hub restored from an earlier backup. Make a new one now: batolin hub backup <file>

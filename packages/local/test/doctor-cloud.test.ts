@@ -200,7 +200,7 @@ describe("rules.check: a draft that differs from the cloud's rules", () => {
       .check()
       .problems.filter((p) => /differs from the cloud's rules/.test(p.message));
     assert.deepEqual(
-      drift.map((p) => [p.file, p.severity, p.message.match(/ in ([^:]+):/)?.[1]]),
+      drift.map((p) => [p.file, p.severity, p.message.match(/ in ([^.]+)\./)?.[1]]),
       [["lines/ops/rules.json", "warning", "limits, seats"]],
     );
   });
@@ -240,7 +240,7 @@ describe("rules.check: a draft that differs from the cloud's rules", () => {
       s
         .check()
         .problems.filter((p) => /differs from the cloud's rules/.test(p.message))
-        .map((p) => [p.file, p.message.match(/ in ([^:]+):/)?.[1]]);
+        .map((p) => [p.file, p.message.match(/ in ([^.]+)\./)?.[1]]);
     // Broken after it was good: its own errors, no difference against what it kept.
     assert.deepEqual(drift(), [
       ["lines/added/rules.json", "sources"],
@@ -285,6 +285,7 @@ function context(t: TestContext, answers: Record<string, unknown>) {
           const none: Record<string, unknown> = {
             "log.query": { events: [], next: null },
             "notice.list": { notices: [], next: null },
+            "hours.get": { closed: false, waiting_long: [], ignored: [] },
           };
           const a = answers[op] ?? none[op];
           return typeof a === "function" ? (a as (line?: string) => unknown)(o.line) : a;

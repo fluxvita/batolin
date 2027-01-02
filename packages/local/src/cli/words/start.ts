@@ -41,16 +41,27 @@ export const en = {
   version_older: "an older version",
   hub_restarted:
     "hub: from {was} to {version} (pid {pid}); the devices were cut for a few seconds and connect again by themselves",
+  hub_ended:
+    "hub: the old one (pid {pid}) did not stop by itself and was ended. Nothing stored is lost, and messages on their way are sent again",
+  hub_stopping:
+    "this computer's hub was told to stop and has not yet: waiting {n} more seconds at most",
   hub_started: "hub: was not running, started (pid {pid})",
   hub_newer:
     "this computer's hub runs {was} and its data is newer than this batolin ({version}) knows: left as it is; update batolin here",
+  hub_newer_opens:
+    "this computer's hub still runs the newer {was}: it was left as it is, and goes on working. To have this version ({version}) run it: batolin hub stop, then {start}; the other computers are cut off for that while",
   hub_busy:
     "this computer's hub runs {was} and is left as it is: {why}. Run batolin start again once that is done (batolin hub status)",
   busy_moving: "it is being handed over",
   busy_accepting: "a hub is being taken over here",
   busy_unread: "its storage is locked, so whether it is being handed over is not known",
+  // The last line of all, where the hub is not there in the end (#1249).
+  hub_gone:
+    "This computer's hub is not running now, so the other computers cannot connect. Run: {start}",
   hub_not_stopped:
-    "this computer's hub (pid {pid}, {was}) was told to stop and is still finishing: run batolin start again once it has",
+    "This computer's hub (pid {pid}) has not stopped and takes no connections, so the other computers cannot connect. Run: batolin hub stop, then {start}",
+  hub_not_told:
+    "it is not certain that process {pid} is this computer's hub ({was}), so it was left as it is. If the other computers cannot connect, run: batolin hub stop, then {start}",
   hub_not_started:
     "this computer's hub is stopped now: it did not start with {version}: {why}; try batolin hub start",
   hub_not_answering:
@@ -87,6 +98,9 @@ export const en = {
   allowed: "; batolin's commands allowed",
   not_allowed: "; batolin's commands not allowed",
   odd: "{more} (does not look like an account directory)",
+  default_left: "{dir} was left as it is. To take it in: batolin account add {dir}",
+  none_taken:
+    "None of the accounts named with --account was taken in, so batolin is not set up in any. Run batolin start again with one that can be",
   not_used:
     "{dir} is not used yet: open Claude Code once with this account, then run batolin start again",
   not_taken: "{what}: not taken in: {why}",
@@ -152,11 +166,11 @@ export const en = {
     other: "{n} more notes: batolin doctor shows them",
   },
   ready: "batolin is ready.",
-  next: "Next: in each session, say",
-  join: "join batolin's line {line} as <name>",
+  next: "Next, in each session that is to work with the others, say:",
+  join: "take part in batolin",
   more: "More: batolin guide",
   next_plain:
-    "Next: in each session (other accounts' too), say \"join batolin's line {line} as <name>\", or rename it to {line}:<name> (in Claude Code, /rename {line}:<name>); in a session, batolin guide shows how to use batolin.",
+    "Next, in each session that is to work with the others (other accounts' too), say: take part in batolin. It chooses a name and tells you. In a session, batolin guide shows how to use batolin.",
   unasked: {
     one: "batolin's commands: sessions of {n} account run them without asking (take it back: batolin account allow-batolin --undo)",
     other:
@@ -211,10 +225,19 @@ export const zh: Chinese<typeof en> = {
     "ca7a5948",
     "中枢：从 {was} 换成 {version}（pid {pid}）。各台电脑断开了几秒，会自己再连上",
   ],
+  hub_ended: [
+    "a913f63b",
+    "中枢：旧的那个（pid {pid}）自己没有停下来，已经把它结束了。存着的数据没有丢，路上的消息会重发",
+  ],
+  hub_stopping: ["bc9561e5", "已经让这台电脑的中枢停下，它还没停。最多再等 {n} 秒"],
   hub_started: ["0588f319", "中枢：原来没有在运行，已经启动（pid {pid}）"],
   hub_newer: [
     "f518172a",
     "这台电脑的中枢是 {was}，它的数据比这个 batolin（{version}）认得的新，所以没有动它。把这里的 batolin 更新一下",
+  ],
+  hub_newer_opens: [
+    "4e0619e4",
+    "这台电脑的中枢还在用较新的 {was} 运行，没有动它，照常能用。想换成这个版本（{version}）来运行：先 batolin hub stop，再 {start}；停的那一会儿，别的电脑连不上",
   ],
   hub_busy: [
     "e72b8f6c",
@@ -223,9 +246,14 @@ export const zh: Chinese<typeof en> = {
   busy_moving: ["c411fa03", "它正在移交"],
   busy_accepting: ["5d7bc0ec", "这里正在接手一个中枢"],
   busy_unread: ["f6d1a68d", "它的数据锁着，不清楚是不是正在移交"],
+  hub_gone: ["c2449c01", "这台电脑的中枢现在没在运行，别的电脑都连不上。请执行：{start}"],
   hub_not_stopped: [
-    "8da97335",
-    "已经让这台电脑的中枢（pid {pid}，{was}）停下，它还在收尾。等它停了再执行 batolin start",
+    "44f2b1cd",
+    "这台电脑的中枢（pid {pid}）还没停下来，也不接受连接，别的电脑都连不上。请先执行 batolin hub stop，再执行 {start}",
+  ],
+  hub_not_told: [
+    "b0e33045",
+    "确认不了进程 {pid} 就是这台电脑的中枢（{was}），所以没有动它。要是别的电脑连不上，请先执行 batolin hub stop，再执行 {start}",
   ],
   hub_not_started: [
     "7dba2011",
@@ -268,6 +296,11 @@ export const zh: Chinese<typeof en> = {
   allowed: ["36f72b31", "；batolin 的命令已允许"],
   not_allowed: ["7cdce574", "；batolin 的命令没能允许"],
   odd: ["29416444", "{more}（不像账号目录）"],
+  default_left: ["9a8babe7", "没有动 {dir}。要接入它：batolin account add {dir}"],
+  none_taken: [
+    "1baa4d8c",
+    "--account 写明的账号一个都没有接成，所以 batolin 哪个账号都没有装。换一个能接的，再执行一次 batolin start",
+  ],
   not_used: ["c865396a", "{dir} 还没用过：先用这个账号打开一次 Claude Code，再执行 batolin start"],
   not_taken: ["c8f53fd4", "{what}：没能用上：{why}"],
   no_hook: ["9a3096e8", "{dir}：hook 没有装上：{why}"],
@@ -346,12 +379,12 @@ export const zh: Chinese<typeof en> = {
   check_none: ["50185a6f", "检查：没有问题"],
   notes: ["24f8b1e0", "另有 {n} 条说明：看 batolin doctor"],
   ready: ["168da231", "batolin 可以用了。"],
-  next: ["8572d54e", "接下来，在每个会话里说："],
-  join: ["07d23f43", "加入 batolin 的 {line} 这条 line，当 <名字>"],
+  next: ["4cf987ee", "接下来，在要一起干活的每个会话里说："],
+  join: ["76a49802", "参加 batolin"],
   more: ["24fd1c50", "更多：batolin guide"],
   next_plain: [
-    "7e4182cc",
-    "接下来，在每个会话里（别的账号的也一样）说「加入 batolin 的 {line} 这条 line，当 <名字>」，或者把它改名为 {line}:<名字>（Claude Code 里是 /rename {line}:<名字>）。在会话里执行 batolin guide，可以看怎么用 batolin。",
+    "36848369",
+    "接下来，在要一起干活的每个会话里（别的账号的也一样）说：参加 batolin。它自己起名字，起完告诉你。在会话里执行 batolin guide，可以看怎么用 batolin。",
   ],
   unasked: [
     "57f77ba4",

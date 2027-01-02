@@ -156,7 +156,7 @@ describe("an account removed from a LAN hub", { skip: NOT_AMONG_FEW }, () => {
     const anew = await box.cli(["hub", "user", "add", "alice"], { answers: [] });
     assert.match(
       anew.stderr,
-      /in use already, on 1 device\. .*batolin hub user remove alice, then/,
+      /in use already, on 1 computer\. .*batolin hub user remove alice, then/,
     );
     const revoked = await box.cli(["device", "revoke", "thief"], { answers: [] });
     assert.match(revoked.stderr, /you have no such device\. .*batolin hub user remove <name>/);

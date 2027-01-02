@@ -30,13 +30,18 @@ gave_up: nothing done: you gave up
 version_is: version 0.3.0
 version_older: an older version
 hub_restarted: hub: from an older version to 0.4.0 (pid 4242); the devices were cut for a few seconds and connect again by themselves
+hub_ended: hub: the old one (pid 4242) did not stop by itself and was ended. Nothing stored is lost, and messages on their way are sent again
+hub_stopping: this computer's hub was told to stop and has not yet: waiting 3 more seconds at most
 hub_started: hub: was not running, started (pid 4242)
 hub_newer: this computer's hub runs version 0.3.0 and its data is newer than this batolin (0.4.0) knows: left as it is; update batolin here
+hub_newer_opens: this computer's hub still runs the newer version 0.3.0: it was left as it is, and goes on working. To have this version (0.4.0) run it: batolin hub stop, then batolin hub start; the other computers are cut off for that while
 hub_busy: this computer's hub runs version 0.3.0 and is left as it is: it is being handed over. Run batolin start again once that is done (batolin hub status)
 busy_moving: it is being handed over
 busy_accepting: a hub is being taken over here
 busy_unread: its storage is locked, so whether it is being handed over is not known
-hub_not_stopped: this computer's hub (pid 4242, version 0.3.0) was told to stop and is still finishing: run batolin start again once it has
+hub_gone: This computer's hub is not running now, so the other computers cannot connect. Run: batolin hub start
+hub_not_stopped: This computer's hub (pid 4242) has not stopped and takes no connections, so the other computers cannot connect. Run: batolin hub stop, then batolin hub start
+hub_not_told: it is not certain that process 4242 is this computer's hub (version 0.3.0), so it was left as it is. If the other computers cannot connect, run: batolin hub stop, then batolin hub start
 hub_not_started: this computer's hub is stopped now: it did not start with 0.4.0: EACCES; try batolin hub start
 hub_not_answering: this computer's hub was started with 0.4.0 (pid 4242) and has not answered yet: see batolin hub status
 hub_unanswered: this computer's hub (pid 4242) did not say which version it runs: left as it is; see batolin hub status, and if it still does not answer, batolin hub stop, then batolin hub start
@@ -67,6 +72,8 @@ account_taken: ~/.claude: taken in; hook added; skill unchanged; batolin's comma
 allowed: ; batolin's commands allowed
 not_allowed: ; batolin's commands not allowed
 odd:  (does not look like an account directory)
+default_left: ~/.claude was left as it is. To take it in: batolin account add ~/.claude
+none_taken: None of the accounts named with --account was taken in, so batolin is not set up in any. Run batolin start again with one that can be
 not_used: ~/.claude is not used yet: open Claude Code once with this account, then run batolin start again
 not_taken: dsh: not taken in: EACCES
 no_hook: ~/.claude: hook not installed: EACCES
@@ -114,10 +121,10 @@ check_none: check: no problems
 notes: 1 more note: batolin doctor shows it
 notes: 3 more notes: batolin doctor shows them
 ready: batolin is ready.
-next: Next: in each session, say
-join: join batolin's line team as <name>
+next: Next, in each session that is to work with the others, say:
+join: take part in batolin
 more: More: batolin guide
-next_plain: Next: in each session (other accounts' too), say "join batolin's line team as <name>", or rename it to team:<name> (in Claude Code, /rename team:<name>); in a session, batolin guide shows how to use batolin.
+next_plain: Next, in each session that is to work with the others (other accounts' too), say: take part in batolin. It chooses a name and tells you. In a session, batolin guide shows how to use batolin.
 unasked: batolin's commands: sessions of 1 account run them without asking (take it back: batolin account allow-batolin --undo)
 unasked: batolin's commands: sessions of 3 accounts run them without asking (take it back: batolin account allow-batolin --undo)
 several: Several computers used together: batolin start --several

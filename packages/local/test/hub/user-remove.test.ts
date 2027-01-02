@@ -341,6 +341,65 @@ describe("names that are not given again", () => {
     assert.equal(nameKept(h.db, "bob"), true);
   });
 
+  // Fails if what the command says to an owner whose person has no computer left does not lead to a
+  // code (#1246): no code as the account is, none under its name once removed, one under another.
+  it("no computer left: removed, and in again under another name", async (t) => {
+    const h = await hub(t, AWAY);
+    addLanUser(h.db, "alice");
+    const alice = await h.device(h.user("alice"), "laptop");
+    await h.done(h.admin, "invite.create", h.invite());
+    await h.done(alice, "invite.accept", { line: "team", join: true });
+    h.db
+      .prepare("UPDATE devices SET last_seen = 1, revoked_at = 'x' WHERE id = ?")
+      .run(alice.m.device.id);
+    const none = (await again(h, "alice")) as { error?: Record<string, unknown> };
+    assert.deepEqual(
+      [code(none), none.error?.["in_use"], none.error?.["lines"]],
+      ["not_allowed", 0, []],
+    );
+    assert.doesNotMatch(String(none.error?.["message"]), /deletes the lines/);
+    result(await h.decide(h.admin, await h.ask(h.admin, "user.remove", { name: "alice" })));
+    assert.equal(code(await again(h, "alice")), "not_allowed");
+    const added = result(await h.decide(h.admin, await again(h, "alice-new")));
+    assert.equal(typeof added["pair_code"], "string");
+  });
+
+  // Fails if it is not said which lines go with the account, before how to remove it; or if what is
+  // said to keep them does not, or costs something else than it says.
+  it("no computer left, and lines of its own: named; another name keeps them", async (t) => {
+    const h = await hub(t, AWAY);
+    addLanUser(h.db, "bob");
+    const bob = await h.device(h.user("bob"), "b");
+    await h.done(bob, "line.create", { name: "bobs", rules: RULES });
+    h.db
+      .prepare("UPDATE devices SET last_seen = 1, revoked_at = 'x' WHERE id = ?")
+      .run(bob.m.device.id);
+    for (const refused of [
+      await again(h, "bob"),
+      await h.ask(h.admin, "user.reset", { name: "bob" }),
+    ] as { error?: Record<string, unknown> }[]) {
+      assert.deepEqual([code(refused), refused.error?.["lines"]], ["not_allowed", ["bobs"]]);
+      assert.match(
+        String(refused.error?.["message"]),
+        /deletes the lines it owns \(bobs\).*cannot be undone: batolin hub user remove bob/,
+      );
+    }
+    result(await h.decide(h.admin, await again(h, "bob-new")));
+    assert.notEqual(h.db.prepare("SELECT 1 FROM lines WHERE name = 'bobs'").get(), undefined);
+    // What it costs, as said: nobody is left who can let anyone into it, the new account neither.
+    const anew = await h.device(h.user("bob-new"), "b2");
+    const into = h.invite({ line: "bobs", bind: "lan:bob-new", prefix: "bob-" });
+    for (const m of [h.admin, anew])
+      assert.equal(code(await h.ask(m, "invite.create", into)), "not_joined");
+    const add = { device: anew.m.device.id, lines: ["bobs"], base: [] };
+    const joined = (await h.ask(anew, "device.lines", add)) as { error?: Record<string, unknown> };
+    assert.equal(code(joined), "not_allowed");
+    assert.match(
+      String(joined.error?.["message"]),
+      /neither owns nor collaborates on the line bobs/,
+    );
+  });
+
   // Fails if whoever got hold of a pairing code spoils the name for the person it was meant for; or
   // the new one inherits a seat, or a message, of the one before.
   it("any other is, and gets nothing of the one before", async (t) => {

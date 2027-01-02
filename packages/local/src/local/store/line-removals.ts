@@ -348,6 +348,21 @@ export class LineRemovals {
     return Number(this.db.prepare("DELETE FROM left_lines WHERE line = ?").run(line).changes) > 0;
   }
 
+  /**
+   * Whether `line` has any recorded former/ending/left cloud history on this device (including
+   * dismissed quiet `left_lines` rows): used to fail closed on historical messages without
+   * accept-time provenance (8.2).
+   */
+  hasCloudHistory(line: string): boolean {
+    return (
+      this.db.prepare("SELECT 1 FROM former_lines WHERE line = ? LIMIT 1").get(line) !==
+        undefined ||
+      this.db.prepare("SELECT 1 FROM ending_lines WHERE line = ? LIMIT 1").get(line) !==
+        undefined ||
+      this.db.prepare("SELECT 1 FROM left_lines WHERE line = ? LIMIT 1").get(line) !== undefined
+    );
+  }
+
   /** Whether `line` was removed here, and not made again by a person or a session since (4.2). */
   wasRemoved(line: string): boolean {
     return this.db.prepare("SELECT 1 FROM removed_lines WHERE line = ?").get(line) !== undefined;

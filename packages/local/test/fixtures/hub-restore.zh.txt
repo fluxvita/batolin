@@ -216,7 +216,7 @@ batolin: 192.0.2.7 端口 7443 用不了（EADDRNOTAVAIL）：什么都没有变
 这里原来的中枢挪到了 <home>/hub.removed-1
 还没过来的："laptop"、"tablet"。30 天内，它们开着、在网络里找得到，就会自己跟过来，会先花 10 分钟找原来的中枢，所以不是马上。想马上跟：在那台上执行 batolin device connect，比对上面的核对码。
 没有跟过来的：先在这里执行 batolin device rejoin <device>，再在那台上执行 batolin device join --lan 192.0.2.7:7443 --rejoin。
-以前的备份都没有用了。现在就再备份一次：batolin hub backup <file>
+从以前的备份恢复出来的中枢，你的电脑都不认了。现在就再备份一次：batolin hub backup <file>
 
 # done, on a new computer, the old hub in other hands
 中枢恢复好了，就在这台电脑上：192.0.2.7，端口 7443，纪元号 2
@@ -230,11 +230,11 @@ batolin: 192.0.2.7 端口 7443 用不了（EADDRNOTAVAIL）：什么都没有变
 连着另一个中枢的不会过来，它发的消息那边读得到。它们 24 小时内可以直接重新加入，不用先执行下面两条里的第一条。
 没有跟过来的：先在这里执行 batolin device rejoin <device>，再在那台上执行 batolin device join --lan 192.0.2.7:7443 --rejoin。
 还没有做的："mini" 上原来的中枢要你自己停，不然那台一开机它又会跑：在那台上执行 batolin hub stop，再让它像别的电脑一样加入
-以前的备份都没有用了。现在就再备份一次：batolin hub backup <file>
+从以前的备份恢复出来的中枢，你的电脑都不认了。现在就再备份一次：batolin hub backup <file>
 
 # done, from the hub put aside, no other device
 中枢恢复好了，就在这台电脑上：192.0.2.7，端口 7443，纪元号 2
 它的证书核对码：7Q2M4-XK9TD-0B6HR-W3ENV（以后再看：batolin hub status）
 这里原来的中枢挪到了 <home>/hub.removed-1
 <home>/hub.superseded-1 里还有原来的私钥：确定不要了，自己删掉
-以前的备份都没有用了。现在就再备份一次：batolin hub backup <file>
+从以前的备份恢复出来的中枢，你的电脑都不认了。现在就再备份一次：batolin hub backup <file>

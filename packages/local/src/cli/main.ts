@@ -49,6 +49,14 @@ import { doctor } from "./commands/doctor.ts";
 import { guide, guideRules, guideSkill } from "./commands/guide.ts";
 import { hookAntigravity, hookClaudeCode } from "./commands/hook.ts";
 import { hookInstall, hookPrint, hookUninstall } from "./commands/hook-setup.ts";
+import {
+  hours,
+  hoursClear,
+  hoursClose,
+  hoursClosed,
+  hoursNormal,
+  hoursOpen,
+} from "./commands/hours.ts";
 import { hubAccept, hubStart, hubStatusCommand, hubStop, hubUserReset } from "./commands/hub.ts";
 import { hubBackup } from "./commands/hub-backup.ts";
 import { hubHandoverCommand } from "./commands/hub-handover.ts";
@@ -101,6 +109,8 @@ import { seatRm } from "./commands/seat-rm.ts";
 import { seatUnregister } from "./commands/seat-unregister.ts";
 import { send } from "./commands/send.ts";
 import { sessionLs } from "./commands/session-ls.ts";
+import { setupAsk } from "./commands/setup-ask.ts";
+import { setupPasskeyRm } from "./commands/setup-passkey.ts";
 import { start } from "./commands/start.ts";
 import { stats } from "./commands/stats.ts";
 import { seatShow, status, wait } from "./commands/status.ts";
@@ -129,6 +139,8 @@ export const COMMANDS: readonly Command[] = [
   accountRm,
   capSet,
   deviceJoin,
+  setupAsk,
+  setupPasskeyRm,
   deviceResetKey,
   deviceLines,
   deviceLinesAdd,
@@ -185,6 +197,12 @@ export const COMMANDS: readonly Command[] = [
   msgRecent,
   probeMark,
   publish,
+  hours,
+  hoursClosed,
+  hoursClear,
+  hoursClose,
+  hoursOpen,
+  hoursNormal,
   queue,
   queueDrop,
   rulesCheck,
@@ -491,6 +509,21 @@ async function explainRefusal(e: unknown, io: Io): Promise<void> {
 const languageOf = async (command: Command, ctx: CommandContext): Promise<Language> =>
   command.chinese === true ? ctx.language("stderr") : "en";
 
+/**
+ * What the local process refuses to a session, by the name of a request it was sent
+ * (`cloud.control is for operators`): said of the command, whose request means nothing to whoever
+ * ran it, and with where to run it instead (#1099). Anything else as it is.
+ */
+export function ofCommand(message: string, name: string): string {
+  const m =
+    /^[a-z]+(?:\.[a-z_]+)+(?: with ([a-z_]+))? is for operators(?: \([^)]*\))?(;.*)?$/s.exec(
+      message,
+    );
+  if (m === null) return message;
+  const option = m[1] === undefined ? "" : ` --${m[1].replaceAll("_", "-")}`;
+  return `batolin ${name}${option} is for operators: run it in your own terminal${m[2] ?? ""}`;
+}
+
 /** Maps an error to its message and exit code (4.13). */
 function report(
   e: unknown,
@@ -512,9 +545,10 @@ function report(
     return EXIT.usage;
   }
   if (e instanceof RequestError) {
-    if (json) asJson(e.code, e.message, e.details);
+    const message = e.code === "not_allowed" ? ofCommand(e.message, command.name) : e.message;
+    if (json) asJson(e.code, message, e.details);
     // A message may come from the hub, through the local process: shown as data.
-    else err(failed(visible(e.code), visible(e.message)));
+    else err(failed(visible(e.code), visible(message)));
     if (!json && e instanceof AdvisedError) for (const line of e.advice) err(visible(line));
     // A short id that is more than one message (4.6, 0037): a usage error, the whole ids listed.
     if (e.code === "ambiguous") {

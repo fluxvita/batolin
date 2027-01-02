@@ -129,6 +129,7 @@ describe("the state object (4.14)", () => {
         undelivered: 1,
         unconfirmed: 1,
         usage: [],
+        closed: null,
         user: null,
         waiting_for: null,
         attention: null,
@@ -151,6 +152,7 @@ describe("the state object (4.14)", () => {
         attach: null,
         asks: null,
         mode: null,
+        push_off: null,
         opened_to: [],
         // No account taken in that the instance runs in (4.13).
         account_ref: null,
@@ -456,6 +458,96 @@ describe("events for signals alone (4.14)", () => {
       [{}, used(1), "later"],
       [used(1), {}, "later"],
       [{}, { context: { state: "unknown", reason: "not_valid" } }, null],
+      [
+        {},
+        {
+          context: {
+            state: "unknown",
+            reason: "no_window_size",
+            used_tokens: 148_000,
+            source: "transcript",
+            observed_at: "2026-12-18T10:00:00.000Z",
+          },
+        },
+        "later",
+      ],
+      [
+        {
+          context: {
+            state: "unknown",
+            reason: "no_window_size",
+            used_tokens: 148_000,
+            source: "transcript",
+            observed_at: "2026-12-18T10:00:00.000Z",
+          },
+        },
+        {
+          context: {
+            state: "unknown",
+            reason: "no_window_size",
+            used_tokens: 151_500,
+            source: "transcript",
+            observed_at: "2026-12-18T10:01:00.000Z",
+          },
+        },
+        null,
+      ],
+      [
+        {
+          context: {
+            state: "unknown",
+            reason: "no_window_size",
+            used_tokens: 148_000,
+            source: "transcript",
+            observed_at: "2026-12-18T10:00:00.000Z",
+          },
+        },
+        {
+          context: {
+            state: "unknown",
+            reason: "no_window_size",
+            used_tokens: 153_000,
+            source: "transcript",
+            observed_at: "2026-12-18T10:01:00.000Z",
+          },
+        },
+        "later",
+      ],
+      [
+        {
+          context: {
+            state: "unknown",
+            reason: "no_window_size",
+            used_tokens: 153_000,
+            source: "transcript",
+            observed_at: "2026-12-18T10:00:00.000Z",
+          },
+        },
+        {
+          context: {
+            state: "unknown",
+            reason: "no_window_size",
+            used_tokens: 148_000,
+            source: "transcript",
+            observed_at: "2026-12-18T10:01:00.000Z",
+          },
+        },
+        "later",
+      ],
+      [
+        {
+          context: {
+            state: "unknown",
+            reason: "no_window_size",
+            used_tokens: 148_000,
+            source: "transcript",
+            observed_at: "2026-12-18T10:00:00.000Z",
+          },
+        },
+        {},
+        "later",
+      ],
+      [used(40), { context: { ...used(40).context, window_tokens: 1_000_000 } }, "later"],
       [{}, tasks(0, 0), "later"],
       [tasks(1, 0), tasks(2, 0), "later"],
       [tasks(1, 0), tasks(0, 1), "later"],

@@ -304,6 +304,45 @@ describe("step 3: declared seats registered and unregistered", () => {
     assert.equal(r.seats.lastError("ops", "w-1"), null);
   });
 
+  // Fails if a person who starts the seat right after its name was let go waits for the back-off
+  // (4.13, #1103), or for the next look where it was declared just now.
+  it("tryNow: registered at once, not tried yet or its back-off not up", async (t) => {
+    const r = rig(t, [
+      { line: "ops", name: "w-1" },
+      { line: "ops", name: "w-2" },
+    ]);
+    r.names.failures.set("ops/w-2", new ProtocolError("taken", "held"));
+    await r.seats.tryNow("ops", "w-2");
+    assert.equal(r.seats.lastError("ops", "w-2")?.code, "taken");
+    r.names.held.delete("ops/w-1");
+    r.names.failures.set("ops/w-1", new ProtocolError("taken", "held"));
+    await r.seats.reconcile();
+    r.names.failures.delete("ops/w-1");
+    await r.seats.reconcile();
+    assert.equal(r.names.held.has("ops/w-1"), false, "backed off");
+    await r.seats.tryNow("ops", "w-1");
+    assert.equal(r.names.held.has("ops/w-1"), true);
+    assert.equal(r.seats.lastError("ops", "w-1"), null);
+  });
+
+  // Fails if an answer of an earlier time passes for one of now where nobody can be asked; or the
+  // same answer given again for none.
+  it("tryNow: whether it was answered", async (t) => {
+    const r = rig(t, [{ line: "ops", name: "w-1" }]);
+    const says = (code: ProtocolError["code"]) =>
+      r.names.failures.set("ops/w-1", new ProtocolError(code, "x"));
+    says("offline");
+    assert.equal(await r.seats.tryNow("ops", "w-1"), false, "never asked, and offline");
+    says("name_taken");
+    assert.equal(await r.seats.tryNow("ops", "w-1"), true);
+    assert.equal(await r.seats.tryNow("ops", "w-1"), true, "the same once more");
+    says("offline");
+    assert.equal(await r.seats.tryNow("ops", "w-1"), false);
+    assert.equal(r.seats.lastError("ops", "w-1")?.code, "name_taken", "kept for doctor");
+    r.names.failures.delete("ops/w-1");
+    assert.equal(await r.seats.tryNow("ops", "w-1"), true);
+  });
+
   // Fails if an unregistration that fails is retried at every look, or recorded without its
   // action and the cloud's own code.
   it("a failing unregistration: once, action unregister, the cloud's code", async (t) => {

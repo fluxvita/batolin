@@ -218,9 +218,13 @@ import { lostRows } from "../src/ui/page/not-delivered.js";
 import {
   evaluateLiveNudges,
   fireForYouDesktopNotification,
+  getDesktopNotificationPermission,
   HISTORICAL_NUDGE_GRACE_MS,
   MAX_SEEN_NUDGE_KEYS,
   makeAlertSeatOpener,
+  renderDesktopNotifyHintBar,
+  requestDesktopNotificationPermission,
+  shouldShowDesktopNotifyHint,
 } from "../src/ui/page/notify.js";
 import {
   applyLogRecord,
@@ -318,6 +322,7 @@ const TOKEN = "BBBBBBBBBBBBBBBBBBBBBB";
 const EXPECTED_PAGE_SCRIPTS = [
   "app.js",
   "avatars.js",
+  "board-edges.js",
   "boot.js",
   "canvas-camera.js",
   "canvas-shared.js",
@@ -335,6 +340,7 @@ const EXPECTED_PAGE_SCRIPTS = [
   "icons.js",
   "inbox-sheet.js",
   "line-describe.js",
+  "line-rail.js",
   "message-flight.js",
   "model.js",
   "motion.js",
@@ -356,6 +362,7 @@ const EXPECTED_PAGE_SCRIPTS = [
   "timeline-rail.js",
   "triage-dock.js",
   "wakes.js",
+  "work-hours.js",
 ];
 
 describe("visible", () => {
@@ -1025,7 +1032,7 @@ describe("renderPlainText (pure DOM, CSP safe)", () => {
           remove: (...cs) => {
             for (const c of cs) set.delete(c);
           },
-          contains: (c) => set.has(c),
+          contains: (c) => set.has(c) || node.className.split(/\s+/).includes(c),
           toggle: (c, force) => {
             const on = force === undefined ? !set.has(c) : force;
             if (on) set.add(c);
@@ -1236,7 +1243,7 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
           remove: (...cs) => {
             for (const c of cs) set.delete(c);
           },
-          contains: (c) => set.has(c),
+          contains: (c) => set.has(c) || node.className.split(/\s+/).includes(c),
           toggle: (c, force) => {
             const on = force === undefined ? !set.has(c) : force;
             if (on) set.add(c);
@@ -3960,6 +3967,155 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
     }
   });
 
+  it("surfaces the latest assistant reply below a live Working fold while working, uses a non-interactive empty Working indicator when step-free, and folds the reply back when a new tool call starts", async () => {
+    const dom = installFakeDom([
+      "drawer-tx-list",
+      "drawer-tx-notice",
+      "drawer-tx-scope",
+      "drawer-tx-badge",
+    ]);
+    try {
+      const { createSeatDrawerController } = await import("../src/ui/page/seat-drawer.js");
+      const copied: string[] = [];
+      const liveEntries: Array<{ at: string; kind: string; tool: string | null; text: string }> = [
+        { at: "2026-12-31T03:10:00Z", kind: "user", tool: null, text: "Run checks and stay up" },
+        { at: "2026-12-31T03:10:01Z", kind: "tool_call", tool: "read_file", text: "package.json" },
+        { at: "2026-12-31T03:10:02Z", kind: "tool_result", tool: "read_file", text: "ok" },
+        { at: "2026-12-31T03:10:03Z", kind: "tool_call", tool: "run_command", text: "pnpm test" },
+        { at: "2026-12-31T03:10:04Z", kind: "tool_result", tool: "run_command", text: "pass" },
+        {
+          at: "2026-12-31T03:10:05Z",
+          kind: "assistant",
+          tool: null,
+          text: "All checks passed; background watcher stays active.",
+        },
+      ];
+      const seatObj = {
+        seat: "router",
+        state: "working",
+        device_name: "mac",
+        user: "alice",
+        signals: {},
+      };
+      const page = {
+        line: "line-a",
+        queueLine: "line-a",
+        queueSeat: "router",
+        localDevice: "mac",
+        me: "alice",
+        transcriptFilter: "chat",
+        transcriptEntries: liveEntries,
+        transcriptError: null,
+        transcriptId: null,
+        transcriptSeat: "router",
+        nextId: 1,
+        connected: true,
+        status: { objects: new Map([["router", seatObj]]) },
+        allLines: new Map(),
+      };
+      const drawerCtrl = createSeatDrawerController({
+        page: page as never,
+        el: dom.el as never,
+        ask: (async () => ({ ok: true as const, result: [] })) as never,
+        sendWs: () => true,
+        captureFocusTarget: () => null,
+        restoreFocusTarget: () => {},
+        closeMenus: () => {},
+        copyText: (txt: string) => copied.push(txt),
+        showReceipt: () => {},
+        recordHistory: () => {},
+        draw: () => {},
+      });
+
+      const list = dom.el("drawer-tx-list");
+
+      // 1. Working seat with prior tool calls + trailing assistant reply
+      drawerCtrl.renderSeatTranscript();
+      const detailsFolds = dom.findAll(
+        list,
+        (n) => n.tag === "details" && n.className.includes("tx-fold"),
+      );
+      assert.equal(detailsFolds.length, 1);
+      const firstFold = detailsFolds[0];
+      assert.ok(firstFold !== undefined);
+      assert.equal(firstFold.className.includes("is-live"), true);
+      assert.equal(firstFold.className.includes("is-empty"), false);
+      assert.equal(
+        dom.findAll(firstFold, (n) => n.className === "tx-fold-lbl")[0]?.textContent,
+        "Working · 2 tool calls",
+      );
+      const finalRows = dom.findAll(list, (n) => n.className.includes("is-final"));
+      assert.equal(finalRows.length, 1, "latest reply must render outside the Working fold");
+      const firstFinal = finalRows[0];
+      assert.ok(firstFinal !== undefined);
+      assert.ok(
+        dom.findAll(firstFinal, (n) =>
+          n.textContent.includes("All checks passed; background watcher stays active."),
+        ).length > 0,
+      );
+      const copyBtn = dom.findAll(firstFinal, (n) => n.className === "tx-copy-btn")[0];
+      assert.ok(copyBtn !== undefined, "visible working reply must expose copy button");
+      copyBtn.listeners["click"]?.[0]?.({ stopPropagation: () => {} });
+      assert.deepEqual(copied, ["All checks passed; background watcher stays active."]);
+
+      // 2. New tool call arrives while still working -> previous reply folds back into Working
+      liveEntries.push({
+        at: "2026-12-31T03:10:10Z",
+        kind: "tool_call",
+        tool: "run_command",
+        text: "git status",
+      });
+      drawerCtrl.renderSeatTranscript();
+      assert.equal(
+        dom.findAll(list, (n) => n.className.includes("is-final")).length,
+        0,
+        "earlier reply must fold back once a newer tool call starts",
+      );
+      const activeFoldAfterTool = dom.findAll(
+        list,
+        (n) => n.tag === "details" && n.className.includes("tx-fold"),
+      )[0];
+      assert.ok(activeFoldAfterTool !== undefined);
+      assert.equal(
+        dom.findAll(activeFoldAfterTool, (n) => n.className === "tx-fold-lbl")[0]?.textContent,
+        "Working · 1 message · 3 tool calls",
+      );
+
+      // 3. Step-free working turn with trailing reply renders non-interactive div indicator + visible reply
+      liveEntries.length = 0;
+      liveEntries.push(
+        { at: "2026-12-31T03:12:00Z", kind: "user", tool: null, text: "Ping" },
+        { at: "2026-12-31T03:12:01Z", kind: "assistant", tool: null, text: "Listening." },
+      );
+      drawerCtrl.renderSeatTranscript();
+      assert.equal(
+        dom.findAll(list, (n) => n.tag === "details" && n.className.includes("tx-fold")).length,
+        0,
+        "step-free Working indicator must not render an empty expandable <details>",
+      );
+      const emptyIndicators = dom.findAll(
+        list,
+        (n) =>
+          n.tag === "div" && n.className.includes("tx-fold") && n.className.includes("is-empty"),
+      );
+      assert.equal(emptyIndicators.length, 1);
+      const emptyIndicator = emptyIndicators[0];
+      assert.ok(emptyIndicator !== undefined);
+      assert.equal(emptyIndicator.className.includes("is-live"), true);
+      assert.equal(
+        dom.findAll(emptyIndicator, (n) => n.className === "tx-fold-lbl")[0]?.textContent,
+        "Working",
+      );
+      const stepFreeFinals = dom.findAll(list, (n) => n.className.includes("is-final"));
+      assert.equal(stepFreeFinals.length, 1);
+      const stepFreeFinal = stepFreeFinals[0];
+      assert.ok(stepFreeFinal !== undefined);
+      assert.ok(dom.findAll(stepFreeFinal, (n) => n.textContent.includes("Listening.")).length > 0);
+    } finally {
+      dom.restore();
+    }
+  });
+
   it("renders CSP-safe pure-DOM Markdown: WYSIWYG file/session copy chips rejecting control chars, punycode hosts beside external link labels, preserved unopenable addresses, and table cell DoS guard", () => {
     const dom = installFakeDom(["md-host"]);
     try {
@@ -5274,7 +5430,7 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
       const sheet = dom.el("proposal-sheet");
       const title = () => dom.findAll(sheet, (n) => n.tag === "h2")[0]?.textContent;
       assert.equal(title(), "A new device asks to join");
-      assert.deepEqual(withName("proposal-sheet"), [`device_name: ${said}`]);
+      assert.deepEqual(withName("proposal-sheet"), [said]);
       await dom.findAll(sheet, (n) => n.textContent === "Reject join")[0]?.dispatch("click");
       await flush();
       assert.deepEqual(receipts, [`Rejected join request #3, device ${said}`]);
@@ -14902,7 +15058,10 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         )[0];
         assert.equal(filterAll?.textContent, "All");
         assert.equal(filterAll?.attrs["aria-pressed"], "true");
-        assert.equal(filterWait?.textContent, "Waiting for you");
+        assert.ok(
+          filterWait?.textContent === "Waiting" || filterWait?.textContent?.startsWith("Waiting ("),
+          `expected compact Waiting filter label, got ${filterWait?.textContent}`,
+        );
         assert.equal(filterWait?.attrs["aria-pressed"], "false");
 
         // Add a second waiting question from the SAME seat `my-fleet:ios` and test per-message drafts
@@ -26767,6 +26926,273 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
     });
   });
 
+  describe("desktop notification first-need hint and denied permission feedback (#1199)", () => {
+    it("gates the one-time desktop notification hint on permission, preferences, overlay, and dismissal, and renders interactive DOM safely", async () => {
+      const g = globalThis as Record<string, unknown>;
+      const prevNotif = g["Notification"];
+      const dom = installFakeDom(["desktop-notify-hint"]);
+      try {
+        delete g["Notification"];
+        assert.equal(getDesktopNotificationPermission(), "unsupported");
+        assert.equal(await requestDesktopNotificationPermission(), "unsupported");
+        assert.equal(
+          shouldShowDesktopNotifyHint({
+            isOverlay: false,
+            desktopEnabled: false,
+            forYouDesktopEnabled: false,
+            dismissed: false,
+          }),
+          false,
+          "must not prompt when Notification API is absent",
+        );
+
+        let reqCalls = 0;
+        g["Notification"] = {
+          permission: "default",
+          requestPermission: async () => {
+            reqCalls++;
+            (g["Notification"] as { permission: string }).permission = "granted";
+            return "granted";
+          },
+        };
+        assert.equal(getDesktopNotificationPermission(), "default");
+        assert.equal(
+          shouldShowDesktopNotifyHint({
+            isOverlay: false,
+            desktopEnabled: false,
+            forYouDesktopEnabled: false,
+            dismissed: false,
+          }),
+          true,
+        );
+        assert.equal(
+          shouldShowDesktopNotifyHint({
+            isOverlay: true,
+            desktopEnabled: false,
+            forYouDesktopEnabled: false,
+            dismissed: false,
+          }),
+          false,
+        );
+        assert.equal(
+          shouldShowDesktopNotifyHint({
+            isOverlay: false,
+            desktopEnabled: true,
+            forYouDesktopEnabled: false,
+            dismissed: false,
+          }),
+          false,
+        );
+        assert.equal(
+          shouldShowDesktopNotifyHint({
+            isOverlay: false,
+            desktopEnabled: false,
+            forYouDesktopEnabled: true,
+            dismissed: false,
+          }),
+          false,
+        );
+        assert.equal(
+          shouldShowDesktopNotifyHint({
+            isOverlay: false,
+            desktopEnabled: false,
+            forYouDesktopEnabled: false,
+            dismissed: true,
+          }),
+          false,
+        );
+        assert.equal(
+          shouldShowDesktopNotifyHint({
+            isOverlay: false,
+            desktopEnabled: false,
+            forYouDesktopEnabled: false,
+            dismissed: false,
+            permission: "denied",
+          }),
+          false,
+        );
+
+        const box = dom.el("desktop-notify-hint");
+        let enableClicks = 0;
+        let dismissClicks = 0;
+        renderDesktopNotifyHintBar({
+          el: box as never,
+          visible: true,
+          onEnable: () => {
+            enableClicks++;
+          },
+          onDismiss: () => {
+            dismissClicks++;
+          },
+        });
+        assert.equal(box.hidden, false);
+        const boxText = dom
+          .findAll(box, () => true)
+          .map((n) => n.textContent)
+          .join(" ");
+        assert.match(boxText, /Desktop notifications are off/);
+        const enableBtn = dom.findAll(box, (n) => n.className.includes("dnh-enable-btn"))[0];
+        const dismissBtn = dom.findAll(box, (n) => n.className.includes("dnh-dismiss-btn"))[0];
+        assert.ok(enableBtn !== undefined && dismissBtn !== undefined);
+        assert.equal(enableBtn.disabled, false);
+        assert.equal(dismissBtn.disabled, false);
+
+        await enableBtn.dispatch("click");
+        await dismissBtn.dispatch("click");
+        assert.equal(enableClicks, 1);
+        assert.equal(dismissClicks, 1);
+
+        renderDesktopNotifyHintBar({
+          el: box as never,
+          visible: true,
+          requesting: true,
+          onEnable: () => {},
+          onDismiss: () => {},
+        });
+        const busyBtn = dom.findAll(box, (n) => n.className.includes("dnh-enable-btn"))[0];
+        assert.ok(busyBtn !== undefined);
+        assert.equal(busyBtn.disabled, true);
+        assert.match(busyBtn.textContent, /Waiting for browser/);
+
+        renderDesktopNotifyHintBar({
+          el: box as never,
+          visible: false,
+          onEnable: () => {},
+          onDismiss: () => {},
+        });
+        assert.equal(box.hidden, true);
+        assert.equal(box.children.length, 0);
+
+        assert.equal(await requestDesktopNotificationPermission(), "granted");
+        assert.equal(reqCalls, 1);
+      } finally {
+        if (prevNotif === undefined) delete g["Notification"];
+        else g["Notification"] = prevNotif;
+        dom.restore();
+      }
+    });
+
+    it("shows browser-blocked guidance in #notify-popover when Notification.permission is denied and updates honestly after requestPermission", async () => {
+      const g = globalThis as Record<string, unknown>;
+      const prevNotif = g["Notification"];
+      const dom = installFakeDom(["notify-popover", "notify-toggle-btn"]);
+      try {
+        const page = {
+          line: "my-fleet",
+          notifyPopoverOpen: true,
+          notifyPrefs: { sound: true, desktop: true, forYouDesktop: true, sla: true },
+          snoozedUntil: new Map<string, number>(),
+          decisionHistory: [],
+        };
+        let desktopChanges = 0;
+        const ctrl = createPopoversController({
+          page,
+          el: dom.el as never,
+          isOverlaySurface: false,
+          saveNotifyPrefs: (patch) => {
+            page.notifyPrefs = { ...page.notifyPrefs, ...patch };
+          },
+          onDesktopNotifyChange: () => {
+            desktopChanges++;
+          },
+          playNotificationChime: () => {},
+          showLiveNudge: () => {},
+          showReceipt: () => {},
+          recordHistory: () => {},
+          draw: () => {},
+          renderOverlay: () => {},
+          renderSeatDrawer: () => {},
+          setQuietMode: () => {},
+        });
+
+        const pop = dom.el("notify-popover");
+        const findChk = (key: string) =>
+          dom.findAll(pop, (n) => n.tag === "input" && n.dataset["notifyPref"] === key)[0];
+
+        // 1. Denied permission: clear notice + both desktop checkboxes unchecked & disabled
+        g["Notification"] = { permission: "denied", requestPermission: async () => "denied" };
+        ctrl.renderNotifyPopover();
+        const deniedNote = dom.findAll(pop, (n) => n.dataset["permState"] === "denied")[0];
+        assert.ok(deniedNote !== undefined, "denied permission banner must render");
+        const deniedText = dom
+          .findAll(deniedNote, () => true)
+          .map((n) => n.textContent)
+          .join(" ");
+        assert.match(deniedText, /blocked notifications/i);
+        assert.match(deniedText, /site settings/i);
+        const deskDenied = findChk("desktop");
+        const fyDenied = findChk("forYouDesktop");
+        const soundDenied = findChk("sound");
+        assert.ok(deskDenied !== undefined && fyDenied !== undefined && soundDenied !== undefined);
+        assert.equal(deskDenied.disabled, true);
+        assert.equal(deskDenied.checked, false);
+        assert.equal(fyDenied.disabled, true);
+        assert.equal(fyDenied.checked, false);
+        assert.equal(soundDenied.disabled, false);
+
+        // 2. Default permission -> user ticks desktop -> browser denies -> transitions to blocked notice
+        page.notifyPrefs = { sound: true, desktop: false, forYouDesktop: false, sla: true };
+        let reqCount = 0;
+        const notifObj = {
+          permission: "default",
+          requestPermission: async () => {
+            reqCount++;
+            notifObj.permission = "denied";
+            return "denied";
+          },
+        };
+        g["Notification"] = notifObj;
+        ctrl.renderNotifyPopover();
+        assert.equal(dom.findAll(pop, (n) => n.dataset["permState"] === "denied").length, 0);
+        const deskDefault = findChk("desktop");
+        assert.ok(deskDefault !== undefined);
+        assert.equal(deskDefault.disabled, false);
+        assert.equal(deskDefault.checked, false);
+        deskDefault.checked = true;
+        await deskDefault.dispatch("change");
+        await flush();
+        assert.equal(reqCount, 1);
+        assert.equal(page.notifyPrefs.desktop, false);
+        assert.equal(page.notifyPrefs.forYouDesktop, false);
+        assert.ok(desktopChanges >= 1);
+        assert.equal(dom.findAll(pop, (n) => n.dataset["permState"] === "denied").length, 1);
+        assert.equal(findChk("desktop")?.disabled, true);
+        assert.equal(findChk("desktop")?.checked, false);
+
+        // 3. Default permission -> user ticks forYouDesktop -> browser grants -> checked & saved
+        const notifGrant = {
+          permission: "default",
+          requestPermission: async () => {
+            notifGrant.permission = "granted";
+            return "granted";
+          },
+        };
+        g["Notification"] = notifGrant;
+        ctrl.renderNotifyPopover();
+        const fyDefault = findChk("forYouDesktop");
+        assert.ok(fyDefault !== undefined);
+        fyDefault.checked = true;
+        await fyDefault.dispatch("change");
+        await flush();
+        assert.equal(page.notifyPrefs.forYouDesktop, true);
+        assert.equal(findChk("forYouDesktop")?.checked, true);
+        assert.equal(findChk("forYouDesktop")?.disabled, false);
+
+        // 4. Unsupported browser (no Notification API): safe no-throw & disabled desktop toggles
+        delete g["Notification"];
+        ctrl.renderNotifyPopover();
+        const unsupNote = dom.findAll(pop, (n) => n.dataset["permState"] === "unsupported")[0];
+        assert.ok(unsupNote !== undefined);
+        assert.equal(findChk("desktop")?.disabled, true);
+        assert.equal(findChk("forYouDesktop")?.disabled, true);
+      } finally {
+        if (prevNotif === undefined) delete g["Notification"];
+        else g["Notification"] = prevNotif;
+        dom.restore();
+      }
+    });
+  });
+
   describe("shouldHideUiTooltipOnScroll (#1182)", () => {
     it("hides only on document/root scrolling or an ancestor container holding activeTipTarget", () => {
       const dom = installFakeDom(["zoom-fit-btn", "timeline-track", "for-you-sec"]);
@@ -27227,6 +27653,163 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
           false,
           "status.follow lost->synced removal prevents an earlier status.get from putting alpha back",
         );
+      }
+    });
+  });
+
+  describe("triage dock one-click filter tabs (All / For you / Attention / Account)", () => {
+    it("switches panes cleanly without detaching forYouElement and updates tab aria-selected", async () => {
+      const dom = installFakeDom(["triage-dock", "needs-pill", "for-you-pill"]);
+      try {
+        const dockEl = dom.el("triage-dock");
+        const needsPill = dom.el("needs-pill");
+        const forYouPill = dom.el("for-you-pill");
+        const fyEl = dom.doc.createElement("section");
+        fyEl.id = "for-you-sec";
+
+        const objects = new Map<string, Record<string, unknown>>([
+          [
+            "worker",
+            {
+              seat: "worker",
+              user: "lan:alice",
+              instance: "1.1",
+              state: "failed",
+              device_name: "mac-a",
+              host: "codex",
+            },
+          ],
+        ]);
+        const inbox = {
+          rev: 1,
+          proposals: [
+            {
+              proposal_id: "prop-1",
+              kind: "line.rules",
+              title: "Update line rules",
+              may_confirm: true,
+              created: new Date().toISOString(),
+              created_ms: Date.now(),
+              expires_at: new Date(Date.now() + 60_000).toISOString(),
+              expires_at_ms: Date.now() + 60_000,
+            },
+            {
+              proposal_id: "prop-2",
+              kind: "device.approve",
+              title: "Approve studio-mac",
+              may_confirm: false,
+              created: new Date().toISOString(),
+              created_ms: Date.now(),
+              expires_at: new Date(Date.now() + 60_000).toISOString(),
+              expires_at_ms: Date.now() + 60_000,
+            },
+          ],
+          joins: [],
+        };
+
+        let activeTab: "all" | "for_you" | "attention" | "account" = "all";
+        const render = () =>
+          renderTriageDock({
+            doc: dom.doc as never,
+            dockEl: dockEl as never,
+            needsPill: needsPill as never,
+            forYouPill: forYouPill as never,
+            objects,
+            threads: new Map(),
+            localDevice: "mac-a",
+            me: "lan:alice",
+            localAccounts: [],
+            adapters: [],
+            archivedAlerts: new Set(),
+            otherLineBlockers: [],
+            inbox,
+            forYouSupported: true,
+            forYouCounts: { unread: 2, questions: 1 },
+            notDeliveredCount: 0,
+            forYouElement: fyEl as never,
+            focusForYou: activeTab === "for_you",
+            activeTab,
+            onSelectTab: (tab) => {
+              activeTab = tab;
+              dockEl.removeAttribute("data-sig");
+              render();
+            },
+            triageOpen: true,
+            suppressDock: false,
+            activeIndex: 0,
+            now: Date.now(),
+            onToggleOpen: () => {},
+            onClear: () => {},
+            onOpenThread: () => {},
+            onInspectSeat: () => {},
+            onJumpOtherLine: () => {},
+          });
+
+        render();
+        const tabIds = () =>
+          dom
+            .findAll(
+              dockEl,
+              (n) =>
+                n.className.includes("tr-tab") &&
+                !n.className.includes("tr-tabs") &&
+                !n.className.includes("tr-tab-cnt"),
+            )
+            .map((n) => ({
+              id: n.dataset["triageTab"],
+              selected: n.attrs["aria-selected"],
+            }));
+        assert.deepEqual(tabIds(), [
+          { id: "all", selected: "true" },
+          { id: "for_you", selected: "false" },
+          { id: "attention", selected: "false" },
+          { id: "account", selected: "false" },
+        ]);
+
+        const attnPane = () => dom.findAll(dockEl, (n) => n.className.includes("tr-pane-attn"))[0];
+        const govPane = () => dom.findAll(dockEl, (n) => n.className.includes("tr-pane-gov"))[0];
+        assert.equal(fyEl.hidden, false);
+        assert.equal(attnPane()?.hidden, false);
+        assert.equal(govPane()?.hidden, false);
+
+        // Switch to For you tab: only For you stays visible, same DOM element preserved
+        const fyTabBtn = dom.findAll(dockEl, (n) => n.dataset["triageTab"] === "for_you")[0];
+        assert.ok(fyTabBtn !== undefined);
+        await fyTabBtn.dispatch("click");
+        assert.equal(activeTab, "for_you");
+        assert.equal(fyEl.hidden, false);
+        assert.equal(attnPane()?.hidden, true);
+        assert.equal(govPane()?.hidden, true);
+        assert.equal(dom.findAll(dockEl, (n) => n.id === "for-you-sec")[0], fyEl);
+
+        // Switch to Account tab: only Account governance pane stays visible, and may_confirm:false reads "Withdraw only"
+        const acctTabBtn = dom.findAll(dockEl, (n) => n.dataset["triageTab"] === "account")[0];
+        assert.ok(acctTabBtn !== undefined);
+        await acctTabBtn.dispatch("click");
+        assert.equal(activeTab, "account");
+        assert.equal(fyEl.hidden, true);
+        assert.equal(attnPane()?.hidden, true);
+        assert.equal(govPane()?.hidden, false);
+        const withdrawCard = dom.findAll(
+          dockEl,
+          (n) => n.dataset["triageProposal"] === "prop-2",
+        )[0];
+        assert.ok(withdrawCard !== undefined);
+        const withdrawSub = dom.findAll(withdrawCard, (n) => n.className === "tr-gov-sub")[0];
+        assert.ok(withdrawSub !== undefined);
+        assert.match(withdrawSub.textContent, /^Withdraw only\b/);
+        assert.equal(withdrawSub.textContent.includes("Waiting on another device"), false);
+
+        // Switch to Attention tab: only Attention pane stays visible
+        const attnTabBtn = dom.findAll(dockEl, (n) => n.dataset["triageTab"] === "attention")[0];
+        assert.ok(attnTabBtn !== undefined);
+        await attnTabBtn.dispatch("click");
+        assert.equal(activeTab, "attention");
+        assert.equal(fyEl.hidden, true);
+        assert.equal(attnPane()?.hidden, false);
+        assert.equal(govPane()?.hidden, true);
+      } finally {
+        dom.restore();
       }
     });
   });

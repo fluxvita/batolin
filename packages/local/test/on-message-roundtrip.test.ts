@@ -146,4 +146,38 @@ describe("an on_message seat, message to idle and back (4.8, 4.14)", () => {
     assert.equal(ok(await again)["state"], "idle");
     assert.equal(r.store.messaging.delivery(second, "dev")?.turnSeen, true, "finished");
   });
+
+  // Fails if a message that waits for the hours without work to be over (0061) starts its seat all
+  // the same, at night and at its user's cost; or if the seat is not started for it afterwards.
+  it("none is started for what waits in the hours without work, but for it once they are over", async (t) => {
+    const host = new FakeHost();
+    const r = await claudeCodeRig(
+      t,
+      (home) => [
+        {
+          ...{ line: "default", name: "dev", kind: "claude-code", run: "on_message" },
+          start: { argv: ["claude"], cwd: home },
+        },
+      ],
+      { host, snapshots: new ProcessSnapshots({ read: async () => "" }) },
+    );
+    const code = async () =>
+      ((await r.status("dev"))?.["launcher"] as { code: string } | null)?.["code"];
+    const starts = () => host.commands.filter((c) => c.args.includes("--bg")).length;
+    await until(async () => (await code()) === "waiting_for_message", 10_000);
+    ok(await r.op.request("hours.set", { own_seats: true }));
+    ok(await r.op.request("hours.now", { state: "closed" }));
+    ok(await r.op.request("seat.register", { name: "orch" }));
+    const { credential } = r.store.identities.issueCredential("seat", "default", "orch");
+    const orch = await r.sb.raw();
+    t.after(() => orch.close());
+    await orch.hello({ credential });
+    ok(await orch.request("msg.publish", { subject: "seat.dev", body: "work", deliver: "turn" }));
+    r.local.launcher?.poke();
+    await new Promise((res) => setTimeout(res, 1_000));
+    assert.equal(starts(), 0);
+    assert.equal(await code(), "waiting_for_message");
+    ok(await r.op.request("hours.now", { state: "normal" }));
+    await until(async () => starts() === 1, 10_000);
+  });
 });

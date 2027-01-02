@@ -29,8 +29,10 @@ export const PERMISSION_WAIT_NOTE =
  * @returns {string}
  */
 export function formatForeignSeatNote(owner) {
-  const name = typeof owner === "string" && owner !== "" ? quoted(owner) : "another user";
-  return `This is ${name}'s seat. You can write only to your own.`;
+  if (typeof owner === "string" && owner !== "") {
+    return `This is ${quoted(owner)}'s seat. You can write only to your own.`;
+  }
+  return "This seat's owner is unknown (treated as another user's seat). You can write only to your own.";
 }
 
 /**
@@ -1366,12 +1368,13 @@ export function isDroppedByPersonRecord(rej) {
 
 /**
  * Returns true when a `queue.list` entry's stage has not yet gone to the session and can be
- * taken out via `queue.drop` (`queued`, `hold`, or `failed`, matching `cli/commands/queue-drop.ts`).
+ * taken out via `queue.drop` (`queued`, `hold`, `closed`, or `failed`, matching
+ * `cli/commands/queue-drop.ts`).
  * @param {unknown} stage
  * @returns {boolean}
  */
 export function canDropQueueStage(stage) {
-  return stage === "queued" || stage === "hold" || stage === "failed";
+  return stage === "queued" || stage === "hold" || stage === "closed" || stage === "failed";
 }
 
 /**

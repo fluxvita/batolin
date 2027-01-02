@@ -30,6 +30,7 @@ import {
   BRIEF_QUEUE_DEFAULT,
   BRIEF_RECENT_DEFAULT,
   formatSeatBrief,
+  omittedPreview,
   type SeatBrief,
   type SeatHandoffResult,
   sanitizePreview,
@@ -39,7 +40,7 @@ import { describeProblem } from "../src/protocol/description.ts";
 import { uiAssets } from "../src/ui/assets.ts";
 import { enrichNotice, noticeDismissParams, noticeListParams } from "../src/ui/notices.ts";
 import { handoffParams, queueDropParams, rebindParams } from "../src/ui/seats.ts";
-import { type UiBackend, UiServer } from "../src/ui/server.ts";
+import { LISTED, type UiBackend, UiServer } from "../src/ui/server.ts";
 
 type Obj = Record<string, unknown>;
 type Listener = { kind: "status" | "log"; params: Obj; onEvent: (e: Obj) => void };
@@ -69,6 +70,7 @@ interface DemoProposal {
   expires_at: string;
   may_confirm: boolean;
   handover_to_me?: boolean;
+  rejoin?: boolean;
   page: {
     title: string;
     widens: string[];
@@ -115,12 +117,23 @@ function reqErr(code: string, message: string): Error & { code: string } {
   return Object.assign(new Error(message), { code });
 }
 
-function knownCtx(usedPercent: number, windowTokens = 200_000): Obj {
+function knownCtx(usedPercent: number, windowTokens = 200_000, usedTokens?: number): Obj {
   return {
     state: "known",
     used_percent: usedPercent,
     window_tokens: windowTokens,
+    ...(usedTokens !== undefined ? { used_tokens: usedTokens } : {}),
     source: "statusline",
+    observed_at: new Date(Date.now() - 45_000).toISOString(),
+  };
+}
+
+function tokensOnlyCtx(usedTokens: number, source = "transcript"): Obj {
+  return {
+    state: "unknown",
+    reason: "no_window_size",
+    used_tokens: usedTokens,
+    source,
     observed_at: new Date(Date.now() - 45_000).toISOString(),
   };
 }
@@ -243,15 +256,23 @@ const def = line(
 const solo = line("solo-desk", { version: 1, star: { hub: "lead" } }, [
   seat("lead", {
     account: "~/.claude-work",
-    signals: { context: knownCtx(62), quota_level: "at" },
+    signals: { context: knownCtx(62, 200_000, 124_000), quota_level: "at" },
   }),
-  seat("frontend", { host: "antigravity", account: "antigravity" }),
+  seat("frontend", {
+    host: "antigravity",
+    account: "antigravity",
+    signals: { context: tokensOnlyCtx(128_400), quota_level: "ok" },
+  }),
   seat("backend", { account: "~/.claude" }),
   seat("tests", {
     host: "codex",
     account: "~/.codex",
     permission_mode: "workspace-write",
     failed_deliveries: 2,
+    signals: {
+      context: { ...knownCtx(38, 258_400, 98_200), source: "rollout" },
+      quota_level: "ok",
+    },
   }),
   seat("docs", { account: "~/.claude", state: "stopped", instance: null, signals: {} }),
   // The line's wake-ups of the day are used up: said at its top (#702).
@@ -344,6 +365,7 @@ const fleet = line(
       host: "dsh",
       account: "~/.dsh",
       state: "working",
+      closed: { until: new Date(Date.now() + 3 * 3600_000).toISOString(), others_only: true },
       signals: {
         context: knownCtx(47, 131_072),
         quota_level: "unknown",
@@ -823,6 +845,7 @@ const team = line(
       account: null,
       host: "claude-code",
       remote_reason: null,
+      closed: { until: null, others_only: true },
       transparent_preview: { device_name: "sam-laptop", host: "claude-code" },
     }),
     seat("mia-web", {
@@ -1106,6 +1129,183 @@ function emitDemoNotices(): void {
   }
 }
 
+// --- 0061 Hours without work (#1151 / #1195) simulation -------------------------------------
+
+type DemoHoursDay = "mon" | "tue" | "wed" | "thu" | "fri" | "sat" | "sun";
+interface DemoHoursSpan {
+  days: DemoHoursDay[];
+  from: string;
+  to: string;
+}
+
+const DEMO_HOURS_DAYS: readonly DemoHoursDay[] = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
+const DEMO_HHMM_RE = /^(?:[01][0-9]|2[0-3]):[0-5][0-9]$/;
+const DEMO_NAME_RE = /^[a-z0-9_-]{1,64}$/;
+const DEMO_NOW_MAX_MS = 30 * 24 * 60 * 60_000;
+
+let demoHoursRev = 1;
+const demoHoursIgnoredEnv = (process.env["BATOLIN_DEMO_HOURS_IGNORED"] ?? "")
+  .split("\n")
+  .map((s) => s.trim())
+  .filter((s) => s !== "");
+const demoHoursState: {
+  spans: DemoHoursSpan[];
+  own_seats: boolean;
+  tell_others: boolean;
+  nowOverride: { state: "closed" | "open"; until: string | null } | null;
+  seats: { line: string; seat: string; spans: DemoHoursSpan[] }[];
+  ignored: string[];
+} = {
+  spans: [{ days: [...DEMO_HOURS_DAYS], from: "22:00", to: "08:00" }],
+  own_seats: false,
+  tell_others: false,
+  nowOverride: {
+    state: "closed",
+    until: new Date(Date.now() + 4 * 3600_000).toISOString(),
+  },
+  seats: [
+    {
+      line: "my-fleet",
+      seat: "dsh-qa",
+      spans: [{ days: [...DEMO_HOURS_DAYS], from: "00:00", to: "23:59" }],
+    },
+  ],
+  ignored: [...demoHoursIgnoredEnv],
+};
+
+function demoClosedWaitingCount(): number {
+  let n = 0;
+  for (const ln of lines) {
+    for (const q of ln.queues.values()) {
+      for (const item of q) {
+        if (item["stage"] === "closed") n += 1;
+      }
+    }
+  }
+  return n;
+}
+
+function demoComputerHoursNow(): {
+  closed: boolean;
+  until: string | null;
+  why: "spans" | "now" | null;
+} {
+  const ov = demoHoursState.nowOverride;
+  if (ov !== null) {
+    if (ov.until === null || Date.parse(ov.until) > Date.now()) {
+      return { closed: ov.state === "closed", until: ov.until, why: "now" };
+    }
+    demoHoursState.nowOverride = null;
+  }
+  return { closed: false, until: null, why: null };
+}
+
+function demoSeatHoursStatus(entry: { line: string; seat: string; spans: DemoHoursSpan[] }): {
+  closed: boolean;
+  until: string | null;
+} {
+  if (entry.spans.length === 0) return { closed: false, until: null };
+  return {
+    closed: true,
+    until: new Date(Date.now() + 3 * 3600_000).toISOString(),
+  };
+}
+
+function demoHoursSummary(): {
+  closed: boolean;
+  until: string | null;
+  why: "spans" | "now" | null;
+  rev: number;
+} {
+  return { ...demoComputerHoursNow(), rev: demoHoursRev };
+}
+
+function demoHoursView(): Obj {
+  const comp = demoComputerHoursNow();
+  return {
+    closed: comp.closed,
+    until: comp.until,
+    why: comp.why,
+    own_seats: demoHoursState.own_seats,
+    tell_others: demoHoursState.tell_others,
+    spans: demoHoursState.spans.map((s) => ({ days: [...s.days], from: s.from, to: s.to })),
+    seats: demoHoursState.seats.map((s) => {
+      const st = demoSeatHoursStatus(s);
+      const closed = comp.closed || st.closed;
+      return {
+        line: s.line,
+        seat: s.seat,
+        closed,
+        until: closed ? (st.closed ? st.until : comp.until) : null,
+        spans: s.spans.map((x) => ({ days: [...x.days], from: x.from, to: x.to })),
+      };
+    }),
+    waiting: demoClosedWaitingCount(),
+    waiting_long: [],
+    ignored: [...demoHoursState.ignored],
+  };
+}
+
+function validateDemoSpans(raw: unknown): DemoHoursSpan[] {
+  if (!Array.isArray(raw)) throw reqErr("bad_request", "spans must be an array");
+  if (raw.length > 32) throw reqErr("bad_request", "at most 32 spans");
+  const out: DemoHoursSpan[] = [];
+  for (const item of raw) {
+    if (item === null || typeof item !== "object" || Array.isArray(item)) {
+      throw reqErr("bad_request", "invalid span");
+    }
+    const rec = item as Obj;
+    const daysRaw = Array.isArray(rec["days"]) ? rec["days"] : [];
+    const days = DEMO_HOURS_DAYS.filter((d) => daysRaw.includes(d));
+    const from = typeof rec["from"] === "string" ? rec["from"] : "";
+    const to = typeof rec["to"] === "string" ? rec["to"] : "";
+    if (days.length === 0 || days.length !== daysRaw.length) {
+      throw reqErr("bad_request", "invalid days");
+    }
+    if (!DEMO_HHMM_RE.test(from) || !DEMO_HHMM_RE.test(to) || from === to) {
+      throw reqErr("bad_request", "invalid from/to time");
+    }
+    out.push({ days, from, to });
+  }
+  return out;
+}
+
+function syncDemoSeatClosedStates(): void {
+  const comp = demoComputerHoursNow();
+  const othersOnly = !demoHoursState.own_seats;
+  for (const ln of lines) {
+    for (const [seatName, obj] of ln.objects) {
+      if (!("instance" in obj)) continue;
+      if (obj["user"] !== ME) continue;
+      const dev = typeof obj["device_name"] === "string" ? obj["device_name"] : LOCAL;
+      if (dev !== LOCAL) continue;
+      const seatOverride = demoHoursState.seats.find(
+        (s) => s.line === ln.name && s.seat === seatName,
+      );
+      const seatSt =
+        seatOverride !== undefined
+          ? demoSeatHoursStatus(seatOverride)
+          : { closed: false, until: null };
+      const closed = comp.closed || seatSt.closed;
+      const nextClosed = closed
+        ? { until: seatSt.closed ? seatSt.until : comp.until, others_only: othersOnly }
+        : null;
+      if (JSON.stringify(obj["closed"] ?? null) !== JSON.stringify(nextClosed)) {
+        setState(ln, seatName, { closed: nextClosed });
+      }
+    }
+  }
+}
+
+function emitDemoHours(): void {
+  demoHoursRev += 1;
+  syncDemoSeatClosedStates();
+  const summary = demoHoursSummary();
+  for (const onLocal of localListeners) {
+    onLocal({ status: { hours: summary } });
+  }
+}
+
 interface DemoNotDelivered {
   message_id: string;
   line: string;
@@ -1308,7 +1508,8 @@ function send(
     ago?: number;
     kind?: MsgKind;
     mode?: string;
-    stage?: "queued" | "hold" | "handed" | "unconfirmed" | "failed";
+    stage?: "closed" | "queued" | "hold" | "handed" | "unconfirmed" | "failed";
+    until?: string | null;
     urgent?: boolean;
     /** Handed over only after so many ms, as to a session in a turn. */
     wait?: number;
@@ -1326,7 +1527,7 @@ function send(
     from,
     origin: from.kind === "source" ? "external" : from.kind === "person" ? "person" : "session",
     ...(o.kind !== undefined ? { kind: o.kind } : {}),
-    stage,
+    ...(stage === "handed" ? { stage } : {}),
     reply_to: o.reply_to ?? null,
     refs: o.refs ?? [],
     body,
@@ -1341,6 +1542,7 @@ function send(
       message: { id: m.id, ts, subject: to, from, body },
       stage,
       mode: o.mode ?? "turn",
+      ...(stage === "closed" ? { until: o.until ?? null } : {}),
     });
     l.queues.set(seatName, q.slice(-8));
   }
@@ -1582,6 +1784,11 @@ function seedFleet() {
     io,
     "TestFlight 用哪个 bundle id？\n现在有 com.example.app 和 com.example.app.beta 两个。",
   );
+  send(l, S("orch"), "seat.dsh-qa", "回归完桌面端构建后，再补跑一遍多端消息队列边界用例。", {
+    ago: 1,
+    stage: "closed",
+    until: new Date(Date.now() + 3 * 3600_000).toISOString(),
+  });
 
   laterAutoplay(14000, () => {
     send(
@@ -2092,6 +2299,7 @@ function localStatusSnapshot(): Obj {
     },
     for_you: demoForYouCounts(),
     notices: demoNoticesSummary(),
+    ...(LISTED.has("hours.get") ? { hours: demoHoursSummary() } : {}),
     not_delivered: {
       count: demoNotDelivered.length,
       messages: demoNotDelivered.slice(0, 20).map((m) => ({ ...m })),
@@ -2164,6 +2372,98 @@ const backend: UiBackend = {
       }
       case "local.status":
         return localStatusSnapshot();
+      case "hours.get":
+        return demoHoursView();
+      case "hours.set": {
+        const known = ["spans", "line", "seat", "own_seats", "tell_others"];
+        const unknown = Object.keys(params).find((k) => !known.includes(k));
+        if (unknown !== undefined) throw reqErr("bad_request", `hours.set takes no ${unknown}`);
+        const { spans, line: targetLine, seat: targetSeat } = params;
+        const ofSeat = targetLine !== undefined || targetSeat !== undefined;
+        if (
+          ofSeat &&
+          !(
+            typeof targetLine === "string" &&
+            DEMO_NAME_RE.test(targetLine) &&
+            typeof targetSeat === "string" &&
+            DEMO_NAME_RE.test(targetSeat)
+          )
+        ) {
+          throw reqErr("bad_request", "line and seat go together, as names");
+        }
+        const flags = (["own_seats", "tell_others"] as const).filter(
+          (k) => params[k] !== undefined,
+        );
+        if (flags.some((k) => typeof params[k] !== "boolean")) {
+          throw reqErr("bad_request", "own_seats and tell_others must be true or false");
+        }
+        if (ofSeat && spans === undefined) {
+          throw reqErr("bad_request", "a seat's hours need spans");
+        }
+        if (spans === undefined && flags.length === 0) {
+          throw reqErr(
+            "bad_request",
+            "give spans, own_seats or tell_others: what is left out stays as it is",
+          );
+        }
+        if (ofSeat && flags.length > 0) {
+          throw reqErr("bad_request", `${flags[0]} is the whole computer's, not a seat's`);
+        }
+        if (ofSeat) {
+          const valid = validateDemoSpans(spans);
+          demoHoursState.seats = demoHoursState.seats.filter(
+            (s) => s.line !== targetLine || s.seat !== targetSeat,
+          );
+          if (valid.length > 0) {
+            demoHoursState.seats.push({
+              line: targetLine as string,
+              seat: targetSeat as string,
+              spans: valid,
+            });
+          }
+        } else {
+          if (spans !== undefined) {
+            demoHoursState.spans = validateDemoSpans(spans);
+            demoHoursState.ignored = [];
+          }
+          for (const k of flags) demoHoursState[k] = params[k] as boolean;
+        }
+        emitDemoHours();
+        return demoHoursView();
+      }
+      case "hours.now": {
+        const unknown = Object.keys(params).find((k) => k !== "state" && k !== "until");
+        if (unknown !== undefined) throw reqErr("bad_request", `hours.now takes no ${unknown}`);
+        const state = params["state"];
+        const until = params["until"];
+        if (state !== "closed" && state !== "open" && state !== "normal") {
+          throw reqErr("bad_request", "state must be closed, open or normal");
+        }
+        if (state === "normal") {
+          if (until !== undefined) throw reqErr("bad_request", "normal takes no until");
+          demoHoursState.nowOverride = null;
+        } else if (until === undefined) {
+          demoHoursState.nowOverride = {
+            state,
+            until:
+              demoHoursState.spans.length > 0
+                ? new Date(Date.now() + 4 * 3600_000).toISOString()
+                : null,
+          };
+        } else {
+          if (typeof until !== "string" || !Number.isFinite(Date.parse(until))) {
+            throw reqErr("bad_request", "until must be a time");
+          }
+          const at = Date.parse(until);
+          const now = Date.now();
+          if (at <= now || at > now + DEMO_NOW_MAX_MS) {
+            throw reqErr("bad_request", "until must be a time from now on, within 30 days");
+          }
+          demoHoursState.nowOverride = { state, until };
+        }
+        emitDemoHours();
+        return demoHoursView();
+      }
       case "line.list":
         return lines.map((x) => {
           const all = [...x.objects.values()];
@@ -2363,7 +2663,7 @@ const backend: UiBackend = {
           }
           const entry = q[idx] as Obj;
           const st = String(entry["stage"] ?? "");
-          if (st === "queued" || st === "hold" || st === "failed") {
+          if (st === "queued" || st === "hold" || st === "closed" || st === "failed") {
             q.splice(idx, 1);
             const m = l.messages.get(id);
             const from = m?.from;
@@ -3356,7 +3656,7 @@ const backend: UiBackend = {
         if (starHub === checked.seat || isManager) {
           throw reqErr(
             "not_allowed",
-            `${checked.seat} manages other seats, or is the hub of line ${checked.line}: its session is changed in a terminal: batolin seat rebind ${checked.seat} <session> --line ${checked.line}`,
+            `${checked.seat} manages other seats, or is the hub of line ${checked.line}: hand it off in a terminal: batolin seat rebind ${checked.seat} <session> --line ${checked.line}`,
           );
         }
         const existing = target.objects.get(checked.seat);
@@ -3442,17 +3742,23 @@ const backend: UiBackend = {
         const qItems = (l.queues.get(seatName) ?? []).slice(0, queueLimit).map((q, idx) => {
           const qMsg = (q["message"] as Record<string, unknown> | undefined) ?? {};
           const qId = typeof qMsg["id"] === "string" ? qMsg["id"] : `01DEMOQ${idx}`;
-          const qFrom = (qMsg["from"] as { name?: unknown } | undefined)?.name;
-          const clean = sanitizePreview(String(qMsg["body"] ?? ""), []);
+          const shortId = qId.slice(-6);
+          const qFromObj = qMsg["from"] as { kind?: unknown; name?: unknown } | undefined;
+          const qFrom = qFromObj?.name;
+          const bodyOmitted = qFromObj?.kind === "source";
+          const clean = bodyOmitted
+            ? { preview: omittedPreview(shortId), truncated: false }
+            : sanitizePreview(String(qMsg["body"] ?? ""), []);
           return {
             id: qId,
-            short_id: qId.slice(-6),
+            short_id: shortId,
             ts: typeof qMsg["ts"] === "string" ? qMsg["ts"] : new Date().toISOString(),
             stage: "queued" as const,
             subject: typeof qMsg["subject"] === "string" ? qMsg["subject"] : `seat.${seatName}`,
             from: typeof qFrom === "string" ? qFrom : "person",
             preview: clean.preview,
             truncated: clean.truncated,
+            body_omitted: bodyOmitted,
           };
         });
         const recentMsgs = [...l.messages.values()]
@@ -3463,10 +3769,14 @@ const backend: UiBackend = {
           )
           .slice(-recentLimit)
           .map((m) => {
-            const clean = sanitizePreview(m.body, []);
+            const shortId = m.id.slice(-6);
+            const bodyOmitted = m.from.kind === "source";
+            const clean = bodyOmitted
+              ? { preview: omittedPreview(shortId), truncated: false }
+              : sanitizePreview(m.body, []);
             return {
               id: m.id,
-              short_id: m.id.slice(-6),
+              short_id: shortId,
               ts: m.ts,
               direction:
                 m.from.kind === "seat" && m.from.name === seatName
@@ -3478,11 +3788,14 @@ const backend: UiBackend = {
               mark: null,
               preview: clean.preview,
               truncated: clean.truncated,
+              body_omitted: bodyOmitted,
             };
           });
         const undelivered = Number(existing["undelivered"] ?? qItems.length);
         const unconfirmed = Number(existing["unconfirmed"] ?? 0);
         const failed = Number(existing["failed_deliveries"] ?? 0);
+        const byOf = (v: unknown): "person" | "session" | null =>
+          v === "person" || v === "session" ? v : null;
         const base: Omit<SeatBrief, "brief" | "brief_truncated"> = {
           generated_at: new Date().toISOString(),
           line: l.name,
@@ -3490,7 +3803,9 @@ const backend: UiBackend = {
           expect_instance: currentInst,
           identity: {
             title: typeof existing["title"] === "string" ? existing["title"] : null,
+            title_by: byOf(existing["title_by"]),
             about: typeof existing["about"] === "string" ? existing["about"] : null,
+            about_by: byOf(existing["about_by"]),
             declared: isDeclared,
             state: (typeof existing["state"] === "string" ? existing["state"] : "idle") as never,
           },
@@ -3524,9 +3839,9 @@ const backend: UiBackend = {
             can_rebind: !isProtected,
             can_fresh_start: !isProtected && isDeclared && currentInst === null,
             fresh_start_needs_stop: !isProtected && isDeclared && currentInst !== null,
-            rebind_command: `batolin seat rebind ${seatName} SESSION_ID --line ${l.name}`,
+            rebind_command: `batolin seat rebind ${seatName} <session> --line ${l.name}`,
             fresh_start_command: isDeclared
-              ? `batolin seat start ${seatName} --line ${l.name}`
+              ? `batolin seat start ${seatName} --line ${l.name} --new-session`
               : null,
           },
         };
@@ -3545,7 +3860,7 @@ const backend: UiBackend = {
         if (starHub === checked.seat || isManager) {
           throw reqErr(
             "not_allowed",
-            `${checked.seat} manages other seats, or is the hub of line ${checked.line}: its session is changed in a terminal: batolin seat rebind ${checked.seat} <session> --line ${checked.line}`,
+            `${checked.seat} manages other seats, or is the hub of line ${checked.line}: hand it off in a terminal: batolin seat rebind ${checked.seat} <session> --line ${checked.line}`,
           );
         }
         const existing = target.objects.get(checked.seat);
@@ -3715,6 +4030,7 @@ const backend: UiBackend = {
           kind: p.kind,
           may_confirm: p.may_confirm,
           target_here: p.kind === "hub.handover" ? Boolean(p.handover_to_me) : null,
+          rejoin: p.kind === "device.approve" ? Boolean(p.rejoin) : null,
           expires_at: p.expires_at,
           content_sha256: proposalContentHash(p),
           page: {
@@ -3758,20 +4074,36 @@ const backend: UiBackend = {
         const pid = makeProposalId(`join-${j.index}-${j.device_name}-${Date.now()}`);
         demoProposals.unshift({
           proposal_id: pid,
-          kind: "device.join",
+          kind: "device.approve",
           created: new Date().toISOString(),
           expires_at: new Date(Date.now() + 15 * 60_000).toISOString(),
           may_confirm: true,
-          page: {
-            title: `批准新设备加入局域网：${j.device_name}`,
-            widens: [`授予设备 ${j.device_name}（${j.address}）访问此局域网的成员身份`],
-            lines: [
-              `verification_code: ${j.verification_code}`,
-              "请与新设备终端显示的验证码逐字核对一致后再输入口令确认。",
-              `设备名称: ${j.device_name}`,
-              `来源地址: ${j.address}`,
-            ],
-          },
+          rejoin: j.rejoin,
+          page: j.rejoin
+            ? {
+                title: `Let the computer "${j.device_name}" of lan:${ME} join the hub again`,
+                widens: [],
+                lines: [
+                  `  a device asks to join lan:${ME} again; compare the check code`,
+                  `  a device of lan:${ME} joins again: the same device, its name, lines and confirm key kept`,
+                  "  the name it goes by:",
+                  `    "${j.device_name}"`,
+                  `  check code: ${j.verification_code} (refuse if the device is not at hand)`,
+                  `  address: ${j.address}`,
+                ],
+              }
+            : {
+                title: `Make the computer "${j.device_name}" one of yours`,
+                widens: [],
+                lines: [
+                  `  a new device asks to join lan:${ME}; compare the check code`,
+                  "  Once approved, it is a computer of yours: it can take part in every line of yours, give your sessions work and, with a passphrase of its own, change rules, invite people, and approve or revoke computers of yours. Approve only computers of your own.",
+                  "  the name it gives itself:",
+                  `    "${j.device_name}"`,
+                  `  check code: ${j.verification_code} (refuse if the device is not at hand)`,
+                  `  address: ${j.address}`,
+                ],
+              },
         });
         broadcastInbox();
         return { proposal_id: pid };

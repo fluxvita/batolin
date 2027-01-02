@@ -35,6 +35,7 @@ import { LocalUnavailable, RequestError } from "../src/client.ts";
 import { CLI_ENTRY, readHookEntry, writeHookEntry } from "../src/hook-entry.ts";
 import { readHosts } from "../src/local/host-exe.ts";
 import { localParts } from "../src/local/process.ts";
+import { compareVersions } from "../src/semver.ts";
 import { VERSION } from "../src/version.ts";
 import {
   alive,
@@ -138,7 +139,9 @@ describe("batolin start", () => {
     const r = await cli(["start", "--yes", "--line", "proj", "--json"], s.env);
     assert.ok(r.code === EXIT.ok || r.code === EXIT.problems, r.stderr);
     const json = JSON.parse(r.stdout);
-    assert.deepEqual(Object.keys(json).sort(), ["accounts", "doctor", "hosts", "line", "local"]);
+    assert.deepEqual(Object.keys(json).sort(), [
+      ...["accounts", "default_left", "doctor", "hosts", "line", "local"],
+    ]);
     // Each builtin host looked for (4.13 step 2): what was found depends on this machine, the
     // shape does not.
     assert.deepEqual(Object.keys(json.hosts).sort(), [
@@ -194,7 +197,7 @@ describe("batolin start", () => {
     );
     assert.ok(!json.accounts.some((a: { found_by: string }) => a.found_by === "home"));
     const config = JSON.parse(readFileSync(join(s.sb.home, "config.json"), "utf8"));
-    assert.deepEqual(config.adapters["claude-code"].scan, [{ CLAUDE_CONFIG_DIR: s.elsewhere }]);
+    assert.deepEqual(config.adapters["claude-code"].env, { CLAUDE_CONFIG_DIR: s.elsewhere });
   });
 
   // Fails if, not in a terminal and without --yes, it is not a usage error; a session may run
@@ -239,6 +242,221 @@ describe("batolin start run by a session on a new computer", () => {
     const reg = await cli(["seat", "register", "proj:dev"], env);
     assert.equal(reg.code, EXIT.ok, reg.stderr);
     assert.equal(existsSync(file), true);
+  });
+});
+
+describe("batolin start --account on a new computer (#1278)", () => {
+  const configOf = (s: Awaited<ReturnType<typeof serve>>) => {
+    const text = readFileSync(join(s.sb.home, "config.json"), "utf8");
+    const { env, scan } = JSON.parse(text).adapters["claude-code"];
+    return { ...(env !== undefined && { env }), ...(scan !== undefined && { scan }) };
+  };
+  const claude = (s: Awaited<ReturnType<typeof serve>>) => join(s.home, ".claude");
+  const go = async (s: Awaited<ReturnType<typeof serve>>, ...argv: string[]) => {
+    const r = await cli(["start", "--yes", "--line", "default", "--json", ...argv], s.env);
+    return { ...r, json: JSON.parse(r.stdout) as Record<string, unknown> };
+  };
+
+  // Fails if anything is written into the default account, it counts as taken in, nobody is told,
+  // or the next start or hook install takes it in after all.
+  it("only those named: ~/.claude is left as it is, and stays so", async (t) => {
+    const s = await serve(t);
+    const work = join(s.home, ".claude-accounts", "work");
+    const before = readdirSync(claude(s), { recursive: true });
+    const r = await go(s, "--account", s.elsewhere, "--account", work);
+    assert.deepEqual(dirsOf(r.json), [s.elsewhere, work]);
+    assert.equal(r.json["default_left"], claude(s));
+    const of = (dir: string) => ({ CLAUDE_CONFIG_DIR: dir });
+    const written = { env: of(s.elsewhere), scan: [of(work)] };
+    assert.deepEqual(configOf(s), written);
+    for (const argv of [[], ["--account", work]]) {
+      const again = await go(s, ...argv);
+      assert.ok(!dirsOf(again.json).includes(claude(s)), JSON.stringify(argv));
+    }
+    assert.equal((await cli(["hook", "install", "--yes"], s.env)).code, EXIT.ok);
+    assert.deepEqual(configOf(s), written);
+    assert.deepEqual(readdirSync(claude(s), { recursive: true }), before);
+    const doctor = await cli(["doctor", "--json"], s.env);
+    assert.ok(!doctor.stdout.includes(`${claude(s)}/settings.json`), doctor.stdout);
+  });
+
+  // Fails if a person is not told that it was left, or how to take it in.
+  it("said at the end", async (t) => {
+    const s = await serve(t);
+    const r = await cli(["start", "--yes", "--line", "proj", "--account", s.elsewhere], s.env);
+    const said = /~\/\.claude was left as it is\. To take it in: batolin account add ~\/\.claude/;
+    assert.match(r.stdout + r.stderr, said);
+  });
+
+  // Fails if an account taken in before goes because another is named.
+  it("taken in before: it stays", async (t) => {
+    const s = await serve(t);
+    await go(s);
+    const r = await go(s, "--account", s.elsewhere);
+    assert.deepEqual(dirsOf(r.json), [claude(s), s.elsewhere]);
+    assert.equal(r.json["default_left"], null);
+    assert.deepEqual(configOf(s), { scan: [{ CLAUDE_CONFIG_DIR: s.elsewhere }] });
+  });
+
+  /** start while a Claude Code session of the account `dir` runs: `--yes`, or in `term`. */
+  const whileRuns = async (
+    s: Awaited<ReturnType<typeof serve>>,
+    dir: string,
+    { argv = [], term }: { argv?: string[]; term?: ReturnType<typeof terminal> } = {},
+  ) => {
+    const uid = process.getuid?.() ?? 0;
+    const claudeRuns = { ppid: 1, uid, start: null, exe: "claude", args: "claude" };
+    const commands = TEST_COMMANDS.map((c) =>
+      c.name === "start"
+        ? startCommand({
+            ...NO_PROCESSES,
+            processes: async () => new Map([[101, claudeRuns]]),
+            readEnv: async () => ({ env: { CLAUDE_CONFIG_DIR: dir }, certain: true }),
+          })
+        : c,
+    );
+    const stdout = term?.stdout ?? new PassThrough();
+    const out: string[] = [];
+    stdout.on("data", (d: Buffer) => out.push(d.toString()));
+    const env = { ...s.env, NO_COLOR: "1" };
+    const io = { env, stdin: term?.stdin ?? Readable.from([]), stdout, stderr: new PassThrough() };
+    await main(
+      ["start", "--json", ...(term === undefined ? ["--yes"] : []), ...argv],
+      io,
+      commands,
+    );
+    await new Promise((r) => setImmediate(r));
+    const text = out.join("");
+    return dirsOf(JSON.parse(text.slice(text.lastIndexOf('{"local"'))));
+  };
+
+  // Fails if the account left alone, or one taken out, comes in by itself at the next start, because
+  // a session of it happens to run; or if it cannot be had again once it is asked for.
+  it("left alone or taken out: not taken in for a session that runs", async (t) => {
+    const s = await serve(t);
+    const before = readdirSync(claude(s), { recursive: true });
+    const work = join(s.home, ".claude-accounts", "work");
+    await go(s, "--account", s.elsewhere);
+    assert.deepEqual(await whileRuns(s, work), [s.elsewhere, work], "one not decided about is");
+    assert.deepEqual(await whileRuns(s, claude(s)), [s.elsewhere, work]);
+    const other = join(s.home, ".claude-more");
+    mkdirSync(join(other, "projects"), { recursive: true });
+    const named = await whileRuns(s, claude(s), { argv: ["--account", other] });
+    assert.deepEqual(named, [s.elsewhere, work, other]);
+    // In a terminal it is in the list, not marked, and Enter leaves it so.
+    mkdirSync(join(s.home, ".claude-new", "projects"), { recursive: true });
+    const term = terminal();
+    const run = whileRuns(s, claude(s), { term });
+    await term.type("Add a path", KEY.enter);
+    assert.deepEqual(await run, [s.elsewhere, work, other]);
+    assert.match(term.out(), /◻ ~\/\.claude \(/);
+    assert.deepEqual(readdirSync(claude(s), { recursive: true }), before);
+    assert.equal((await cli(["account", "add", claude(s), "--yes"], s.env)).code, EXIT.ok);
+    assert.ok((await whileRuns(s, claude(s))).includes(claude(s)), "asked for, it is in");
+    for (const dir of [claude(s), work]) {
+      assert.equal((await cli(["account", "rm", dir, "--yes"], s.env)).code, EXIT.ok);
+      assert.deepEqual((await whileRuns(s, dir)).includes(dir), false, dir);
+    }
+  });
+
+  // Fails if what was taken in before is told by its hooks alone: a settings.json kept elsewhere, and
+  // linked, gets none, and the account would go at the next start; or if hooks a person took out do so.
+  it("taken in before, and no hooks in it: it stays", async (t) => {
+    for (const linked of [true, false]) {
+      const s = await serve(t);
+      const settings = join(claude(s), "settings.json");
+      if (linked) {
+        writeFileSync(join(s.home, "kept.json"), "{}");
+        symlinkSync(join(s.home, "kept.json"), settings);
+      }
+      await go(s);
+      if (!linked) {
+        const out = ["hook", "uninstall", "--config-dir", claude(s), "--yes"];
+        const r = await cli(out, s.env);
+        assert.match(r.stderr, /is still taken in, and batolin start puts its hooks back/);
+      }
+      assert.ok(!existsSync(settings) || !readFileSync(settings, "utf8").includes("hook claude"));
+      const r = await go(s, "--account", s.elsewhere);
+      assert.equal(r.json["default_left"], null, String(linked));
+      assert.deepEqual(configOf(s), { scan: [{ CLAUDE_CONFIG_DIR: s.elsewhere }] });
+    }
+  });
+
+  // Fails if the first one named is not taken in after all, and the default account is, though it is
+  // said to have been left.
+  it("the first that is taken in goes in its place", async (t) => {
+    const s = await serve(t);
+    const work = join(s.home, ".claude-accounts", "work");
+    const term = terminal();
+    const argv = ["--line", "p", "--account", s.elsewhere, "--account", work];
+    const run = startIn(s, term, argv);
+    await term.type("Add a path", KEY.space + KEY.enter);
+    const { json } = await run;
+    assert.deepEqual(dirsOf(json), [work]);
+    assert.deepEqual(configOf(s), { env: { CLAUDE_CONFIG_DIR: work } });
+    assert.equal(json?.["default_left"], claude(s));
+  });
+
+  // Fails if it is said to have been left as it is without a look at it afterwards.
+  it("changed meanwhile, by whomever: not said to be as it was", async (t) => {
+    const s = await serve(t);
+    const term = terminal();
+    const run = startIn(s, term, ["--line", "p", "--account", s.elsewhere]);
+    await term.type("Add a path", "");
+    writeFileSync(join(claude(s), "settings.json"), "{}");
+    term.stdin.write(KEY.enter);
+    const { json } = await run;
+    assert.deepEqual(dirsOf(json), [s.elsewhere]);
+    assert.equal(json?.["default_left"], null);
+  });
+
+  // Fails if none could be taken in, and it is said that the default account was left, as if the rest
+  // had gone well; or the next start, which it asks for, takes the default account in.
+  it("none taken in: said so", async (t) => {
+    const s = await serve(t);
+    const term = terminal();
+    const before = readdirSync(claude(s), { recursive: true });
+    const run = startIn(s, term, ["--line", "p", "--account", s.elsewhere], undefined, false);
+    await term.type("Add a path", KEY.space + KEY.enter);
+    await run;
+    assert.match(term.out(), /None of the accounts named with --account was taken in/);
+    assert.doesNotMatch(term.out(), /was left as it is|take part in batolin/);
+    // Once more, as it says: it is the first time still.
+    const again = await go(s, "--account", s.elsewhere);
+    assert.deepEqual(dirsOf(again.json), [s.elsewhere]);
+    assert.equal(again.json["default_left"], claude(s));
+    assert.deepEqual(configOf(s), { env: { CLAUDE_CONFIG_DIR: s.elsewhere } });
+    assert.deepEqual(readdirSync(claude(s), { recursive: true }), before);
+  });
+
+  // Fails if naming the default account beside another leaves it out.
+  it("named itself: taken in", async (t) => {
+    const s = await serve(t);
+    const r = await go(s, "--account", s.elsewhere, "--account", claude(s));
+    assert.deepEqual(dirsOf(r.json).sort(), [claude(s), s.elsewhere].sort());
+    assert.equal(r.json["default_left"], null);
+  });
+
+  // Fails if the seats that go on using the account are not told of before it goes.
+  it("account rm of it: the seats that name no account are listed", async (t) => {
+    const s = await serve(t);
+    await go(s, "--account", s.elsewhere, "--account", claude(s));
+    const seat = ["seat", "add", "default:aide", "--host", "claude-code", "--cwd", s.home, "--yes"];
+    const added = await cli(seat, s.env);
+    assert.equal(added.code, EXIT.ok, added.stderr);
+    assert.doesNotMatch(added.stdout + added.stderr, /not taken in here/);
+    const r = await cli(["account", "rm", claude(s), "--yes"], s.env);
+    assert.equal(r.code, EXIT.ok, r.stderr);
+    assert.match(r.stderr, /go on using \S+\.claude, and its quota: default:aide\./);
+    assert.deepEqual(configOf(s), { env: { CLAUDE_CONFIG_DIR: s.elsewhere } });
+    assert.ok(!readFileSync(join(claude(s), "settings.json"), "utf8").includes("batolin"));
+    // Out, and a seat that would use it all the same: said before it is declared.
+    const more = await cli(seat.with(2, "default:other"), s.env);
+    assert.equal(more.code, EXIT.ok, more.stderr);
+    assert.match(
+      more.stdout + more.stderr,
+      /\.claude \(the host's own\), which is not taken in here/,
+    );
   });
 });
 
@@ -1427,11 +1645,14 @@ describe("start: the dsh plugin's profiles (4.13 step 2)", () => {
       /the plugin is up to date \(\S+\), but a dsh that is open may still run the older one: restart it/,
     );
     // The same, from a version whose plugin is this one (#1072): updated, and no word of restarting.
-    version(PLUGIN_SINCE);
-    seen.length = 0;
-    await main(["start", "--yes", "--exe", `dsh=${dsh}`], io, commands);
-    assert.match(seen.join(""), /plugin in web is updated from \S+ to \S+\n/);
-    assert.doesNotMatch(seen.join(""), /restart/);
+    // There is none before the release PLUGIN_SINCE names is out (loaded-plugins.test.ts has the rest).
+    if ((compareVersions(PLUGIN_SINCE, VERSION) as number) < 0) {
+      version(PLUGIN_SINCE);
+      seen.length = 0;
+      await main(["start", "--yes", "--exe", `dsh=${dsh}`], io, commands);
+      assert.match(seen.join(""), /plugin in web is updated from \S+ to \S+\n/);
+      assert.doesNotMatch(seen.join(""), /restart/);
+    }
     // No dsh is open: nothing of restarting one. With one that goes on with the old plugin, a line.
     assert.doesNotMatch(said, /restart/);
     const conn = await s.sb.raw();
@@ -1970,7 +2191,7 @@ describe("batolin start on a real terminal (a pseudo-terminal)", () => {
     assert.match(out, /batolin \S+ 正在运行/);
     assert.match(out, /dsh：batolin 的插件已经装进 tui。正开着的 dsh 要重启才会用上它/);
     assert.match(out, /默认的 line：proj（规则： ?\S+）/);
-    assert.match(out, /在每个会话里说：[\s│]+加入 batolin 的 proj 这条 line，当 <名字>/);
+    assert.match(out, /在要一起干活的每个会话里说：[\s│]+参加 batolin/);
     // After what to do next, not in its way.
     assert.match(
       out,

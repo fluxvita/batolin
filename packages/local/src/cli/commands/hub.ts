@@ -141,7 +141,7 @@ export const hubStop: Command = {
         const end =
           (sure && values["force"] === true) ||
           (!ctx.json && inTerminal(ctx) && (await ask(ctx, say("force_ask", its))));
-        if (end && (await killHubProcess(dir, pid))) {
+        if (end && (await killHubProcess(dir, pid, true))) {
           ctx.emit({ state: "killed", pid }, () => result("forced", pidOf(pid)));
           return EXIT.ok;
         }
@@ -189,7 +189,7 @@ export const hubStatusCommand: Command = {
       ctx.emit({ initialized: false }, () => result("none_makes"));
       return EXIT.ok;
     }
-    ctx.emit(s, () => hubStatusLines(s, out).join("\n"));
+    ctx.emit(s, () => hubStatusLines(s, dir, out).join("\n"));
     return EXIT.ok;
   },
 };
@@ -215,10 +215,10 @@ export async function connectHere(ctx: CommandContext, say: HubWords): Promise<v
   }
 }
 
-/** What hub status says of the hub `s`, line by line. */
-export function hubStatusLines(s: HubStatus, language: Language): string[] {
+/** What hub status says of the hub `s`, in `dir`, line by line. */
+export function hubStatusLines(s: HubStatus, dir: string, language: Language): string[] {
   const say = hubWords(language);
-  const other = otherVersion(s, language);
+  const other = otherVersion(s, dir, language);
   const waiting = s.pending_joins;
   return [
     stateLine(s, say),
@@ -966,7 +966,7 @@ export const hubAccept: Command = {
         `this device is the hub now (pid ${r.pid}), at ${r.address}`,
         `certificate fingerprint: ${r.fingerprint}, epoch ${r.epoch}`,
         "the other devices follow it on their own (hub.moved)",
-        "Backups made before are of no use any more. Make a new one now: batolin hub backup <file>",
+        "Your computers would not follow a hub restored from an earlier backup. Make a new one now: batolin hub backup <file>",
         ...(off.length === 0
           ? []
           : [
