@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { describe, it, type TestContext } from "node:test";
 import { EXIT } from "../../src/cli/command.ts";
 import { hubGoes } from "../../src/cli/commands/uninstall.ts";
@@ -18,7 +19,7 @@ import { writeLastBackup } from "../../src/hub/lan/last-backup.ts";
 import { processAlive } from "../../src/local/lock.ts";
 import { Sandbox, writeFileSync } from "../helpers.ts";
 import { confirmJwk } from "./confirm-jwk.ts";
-import { computer } from "./lan-network.ts";
+import { computer, joinTo } from "./lan-network.ts";
 
 // batolin uninstall on a LAN hub's computer (4.13, 5.11): it says the computer is the hub and
 // what uninstalling it means, recommends handing it over, stops the hub's process with the local
@@ -146,6 +147,42 @@ describe("uninstall on a LAN hub's computer (5.11)", () => {
     assert.equal(result.data_dir.deleted, false);
   });
 
+  // Fails if this computer is revoked on its own hub though both stay (#1291): the hub refuses it
+  // for the administrator's last device, which made uninstall fail; with another device of the
+  // administrator's it goes through, and the next start finds itself revoked. Or if its key or its
+  // registration is not there for that start.
+  it("--purge alone: not revoked on its own hub, whatever other devices there are", {
+    timeout: 120_000,
+  }, async (t) => {
+    const { box, uninstall } = await hubComputer(t);
+    const files = ["device-key.json", "cloud.json"].map((f) => join(box.home, f));
+    const before = files.map((f) => readFileSync(f, "utf8"));
+    const last = await uninstall(["--yes", "--purge", "--json"]);
+    const result = JSON.parse(last.stdout.trim().split("\n").at(-1) as string);
+    assert.equal(result.revoke, null, last.stdout);
+    assert.doesNotMatch(last.stdout + last.stderr, /revoke this computer|not submitted/);
+    assert.equal(last.code, EXIT.ok, last.stderr);
+    assert.deepEqual(
+      files.map((f) => readFileSync(f, "utf8")),
+      before,
+    );
+
+    // Another device of the administrator's: nothing would hold the hub back.
+    const again = await hubComputer(t);
+    const laptop = await computer(t, "laptop");
+    const port = Number(new URL(again.box.cloudFile()?.origin ?? "").port);
+    await joinTo(again.box, laptop, port, "laptop");
+    const forced = await again.uninstall(["--yes", "--purge", "--force"]);
+    assert.doesNotMatch(forced.stdout + forced.stderr, /revoke this computer|WARNING/);
+    const db = new DatabaseSync(join(hubDir(again.box.home), "control.db"), { readOnly: true });
+    t.after(() => db.close());
+    const asked = db.prepare("SELECT count(*) AS n FROM proposals WHERE kind = 'device.revoke'");
+    assert.deepEqual({ ...asked.get() }, { n: 0 });
+    // By number: the hub's own computer is there by this machine's name.
+    const left = db.prepare("SELECT count(*) AS n FROM devices WHERE revoked_at IS NULL").get();
+    assert.deepEqual({ ...left }, { n: 2 });
+  });
+
   // Fails if --purge --purge-hub does not delete the data directory, the hub's data with it, once
   // the hub's process is stopped; or --purge-hub is taken without --purge.
   it("--purge --purge-hub: the hub stopped, everything deleted", {
@@ -165,6 +202,7 @@ describe("uninstall on a LAN hub's computer (5.11)", () => {
     assert.match(done.stdout, /stop the LAN hub's process\n/);
     assert.doesNotMatch(done.stdout, /stays as it is|its data kept/);
     assert.match(done.stdout, /^the LAN hub is stopped$/m);
+    assert.match(done.stdout, /2\. revoke this computer on its hub/, "as before");
     // Its own hub goes with it: no line goes on there.
     assert.match(done.stdout, /^With --purge, .* is deleted, for good/);
     assert.doesNotMatch(done.stdout, /Lines that are on a hub go on/);
