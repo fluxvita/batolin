@@ -1306,6 +1306,31 @@ export function findingLine(language: Language, c: Check): string {
 const lineOf = (language: Language, c: Check) =>
   seen(doctorWords(language)(c.level, { text: c.message }));
 
+/** rules.check's problems as findings, a draft unlike the rules in effect in `language`'s words. */
+function rulesFindings(problems: CheckResult["problems"], language: Language): Check[] {
+  const say = doctorWords(language);
+  return rulesChecks({ problems }).map((c, i) => {
+    const drift = problems[i]?.drift;
+    if (drift === undefined) return c;
+    const upstream = ours(upstreamSaid(language, drift.at));
+    const keys = inARow(drift.keys, language);
+    const its = { upstream, line: drift.line, keys };
+    return { ...c, message: say(drift.behind ? "draft_behind" : "draft_differs", its) };
+  });
+}
+
+/** The drafts unlike the rules in effect, a line each, then what to do, once for all of them. */
+function draftLines(drafts: CheckResult["problems"], language: Language): string[] {
+  const say = doctorWords(language);
+  const first = drafts[0]?.drift;
+  if (first === undefined) return [];
+  return [
+    ...rulesFindings(drafts, language).map((c) => findingLine(language, c)),
+    ...(drafts.some((p) => p.drift?.behind === false) ? [say("draft_push")] : []),
+    say("draft_pull", { upstream: ours(upstreamSaid(language, first.at)) }),
+  ];
+}
+
 /** The page a person reads, whole. */
 export function doctorPage(
   language: Language,
@@ -1315,6 +1340,13 @@ export function doctorPage(
   const adapters = local.adapters ?? [];
   const builtins = local.builtin_adapters ?? [];
   const counts = countLevels(checks);
+  const drafts = rules.problems.filter((p) => p.drift !== undefined);
+  const others = rules.problems.filter((p) => p.drift === undefined);
+  // The rules checker says the others in English; that there is none has been said.
+  const othersSaid =
+    others.length === 0 && (language === "zh" || drafts.length > 0)
+      ? []
+      : formatProblems({ ...rules, problems: others }).split("\n");
   /** A state in the page's language; one this command does not know, as it is. */
   const word = (of: "state" | "builtin", state: string) => {
     const key = `${of}_${state}`;
@@ -1334,13 +1366,8 @@ export function doctorPage(
     // Unusable, it is among the findings below, as an error.
     ...(device.kind === "unusable" ? [] : [deviceKeyText(language, device)]),
     say(cloud?.mode === "lan" ? "hub_is" : "cloud_is", { state }),
-    say(rules.ok ? "rules_ok" : "rules_problems"),
-    // The rules checker says each in English; that there is none has been said.
-    ...(language === "zh" && rules.problems.length === 0
-      ? []
-      : formatProblems(rules)
-          .split("\n")
-          .map((l) => `  ${l}`)),
+    say(rules.ok ? (drafts.length > 0 ? "rules_drafts" : "rules_ok") : "rules_problems"),
+    ...[...draftLines(drafts, language), ...othersSaid].map((l) => `  ${l}`),
     ...builtins.map(({ host, state, pid }) =>
       pid === null
         ? say("builtin_is", { host, state: word("builtin", state) })
@@ -1914,7 +1941,7 @@ export async function doctorReport(
           },
         ]
       : []),
-    ...rulesChecks(rules),
+    ...rulesFindings(rules.problems, language),
     ...connectionChecks(language, local.connections),
     ...checks,
   ];

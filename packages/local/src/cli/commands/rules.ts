@@ -1,9 +1,9 @@
 // `batolin rules check`, `rules explain <seat>`, `rules forget <line>`, and on a line on the
 // cloud `rules pull <line>` and `rules push <line>` (4.13; 4.14 rules.*).
 
-import type { Problem } from "@fluxvita/batolin-protocol/rules.ts";
 import { RequestError } from "../../client.ts";
 import { upstreamForEnv } from "../../cloud/deployment.ts";
+import type { RulesProblem } from "../../local/rules-store.ts";
 import { seen } from "../../seen.ts";
 import { timeoutOf } from "../cloud-lines.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
@@ -23,7 +23,7 @@ import { rulesWords } from "../words/rules.ts";
 
 export interface CheckResult {
   ok: boolean;
-  problems: (Problem & { line?: number; column?: number })[];
+  problems: (RulesProblem & { line?: number; column?: number })[];
 }
 
 /** Exit 5 when a check found error-level problems; warnings alone are 0 (4.13). */
