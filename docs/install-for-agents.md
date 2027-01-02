@@ -122,8 +122,9 @@ It waits for their answer, for 10 minutes at most: give the command that long, o
 
 - `helper` is `done`: the helper is `name` on `line`. Give it a first job that only reads, for example: "Read the README of this directory and name three places that are hard to follow." (`btl send <name> - --line <line>`, the text on standard input; `btl guide` says how to wait for the answer.) Show your user what comes back.
 - `allow` is `done`: sessions of this account run batolin's commands without asking from now on.
+- Either is `there`: it was so before, and nothing was changed (`helper` already existed on `line`, or `allow` was already in place); go on.
 - Either is `failed`: the page told them so, and what to do. Mention it at the end.
-- Anything else: go on. Do not ask again, and do not declare a helper or change that setting yourself instead.
+- `declined` or anything else: go on. Do not ask again, and do not declare a helper or change that setting yourself instead.
 
 If the command says that there is no page, or that nobody came to it, tell your user what it says to do in their own terminal. Do not click on that page for them.
 

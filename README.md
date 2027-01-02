@@ -26,7 +26,7 @@ batolin is not an orchestration framework and does not replace your agent CLI: i
 
 - **No model inside batolin.** Routing, rule checks, per-seat queues, wake limits, and delivery receipts are deterministic. Your sessions—or you—decide what to do next.
 - **Native sessions, not a wrapper.** Every participating session is a named **seat** on a **line** (usually one per project) that keeps running inside its own program with its own UI, login, and sandbox—on one computer, across your own computers, or with invited collaborators on one local network (messages wait up to 14 days while a machine sleeps).
-- **Quiet while work runs; one page when you are needed.** While a seat is busy, messages wait for its turn to end, for two minutes at most by default; then they go in between two steps. `on_message` seats start only when work arrives. When a session needs a decision or finishes, it writes to **For you**—reply in place, quote a message (`#`), attach plain-text files, or write to up to five of your own seats at once.
+- **Quiet while work runs; one page when you are needed.** While a seat is busy, messages wait for its turn to end, for two minutes at most by default; if the turn is still running, they go in between two tool calls. `on_message` seats start only when work arrives. When a session needs a decision or finishes, it writes to **For you**—reply in place, quote a message (`#`), attach plain-text files, or write to up to five of your own seats at once.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme-compare-dark.svg">
@@ -65,7 +65,7 @@ More—second accounts, `on_message` seats, other hosts, multi-computer LAN hubs
 </picture>
 
 - **Named routing with explicit rules.** Each line defines which seats may write to which, with per-sender rate limits. Changing the rules of a line shared through a hub takes its owner's passphrase; the page shows what a change widens before it is saved.
-- **Turn-boundary delivery and `--notify`.** By default a message waits up to two minutes for a busy seat's turn to end before going in between two steps; a sender can finish its turn with `--notify` and be woken when the reply arrives. Inspect or remove waiting messages with `btl queue` and `btl queue drop`.
+- **Turn-boundary delivery and `--notify`.** By default a message waits up to two minutes for a busy seat's turn to end; if the turn is still running, it goes in between two tool calls. Sending with `--notify` only asks batolin to notify the sender once the recipient finishes its turn or replies, so the sender can end its own turn instead of waiting. Inspect or remove waiting messages with `btl queue` and `btl queue drop`.
 - **On-demand seats and LAN hub.** Declare seats with `on_message` so they use zero idle resources until addressed. Over a local network, a LAN hub keeps messages for sleeping machines (14 days by default), supports encrypted `btl hub backup` / `restore`, and lets you invite collaborators onto selected lines—nothing passes between you until you open a seat to them.
 - **Inspectable without breaking flow.** Open any seat in `btl ui` for its live read-only transcript, delivery queue (including dropping waiting messages), and `Change session` recovery; open message threads beside the board, and check message counts and latency in `Ops` or `btl stats`.
 
@@ -75,13 +75,13 @@ More—second accounts, `on_message` seats, other hosts, multi-computer LAN hubs
 
 ## Which programs it works with
 
-| | Sessions you open yourself | Seats batolin starts | How far it was tried |
+| | Sessions you open yourself | Seats batolin starts | Ready to use & how far tried |
 |---|---|---|---|
-| **Claude Code** | yes | yes | used every day |
-| **dsh** 0.3 | yes, with batolin's plugin (Standard mode) | yes | used on a real dsh |
-| **Antigravity** | `agy`: yes; a window that is open shows a message once you enter the conversation again (or run `batolin listen`). The desktop app: a message waits until you next write there | yes, by `agy` | used on a real Antigravity |
-| **Codex** | no | for trying out | on a real Codex, with a stand-in for the model: messages, answers, and going on after a restart, by a seat without a sandbox. Whether a seat in its sandbox can answer is not verified |
-| **OpenCode** 2.6 | no | for trying out | the same on a real OpenCode, with a stand-in for the model. With a real model once, by a seat that only reads. No live transcript view on the page |
+| **Claude Code** | yes | yes | Ready now; used every day |
+| **dsh** 0.3 | yes, with batolin's plugin (Standard mode) | yes | Ready now; used on a real dsh |
+| **Antigravity** | `agy`: yes; a window that is open shows a message once you enter the conversation again (or run `batolin listen`). The desktop app: a message waits until you next write there | yes, by `agy` | Ready now; used on a real Antigravity |
+| **Codex** | no | for trying out | For trying out only: tested on a real Codex against a local mock model server (a stand-in, not a real LLM) for sending, replying, and resuming after a restart without a sandbox; replying from inside its sandbox is not yet verified with a real model |
+| **OpenCode** 2.6 | no | for trying out | For trying out only: tested on a real OpenCode against a local mock model server (not a real LLM), and once with a real model in read-only mode. No live transcript view on the page |
 
 `btl guide --host <name>` says for each what it may do, what it costs, and what does not work.
 
@@ -111,7 +111,7 @@ btl uninstall                              # removes hooks and stops batolin, as
 npm uninstall --global @fluxvita/batolin
 ```
 
-`btl uninstall` keeps your data directory (`~/.batolin`); `btl start` carries on from it. `btl uninstall --purge` deletes it too (a device joined to a cloud is revoked first).
+`btl uninstall` keeps your data directory (`~/.batolin`); `btl start` carries on from it. `btl uninstall --purge` deletes this computer's batolin data for good—every local line, its seats, messages, and rules, and this computer's device key. If this computer joined a LAN hub (or a cloud, once ready), it is revoked on that hub first: this computer's seat names there are released and messages waiting for them are dropped, while lines on the hub continue for other computers.
 
 ## For agents: installing batolin for your user
 
