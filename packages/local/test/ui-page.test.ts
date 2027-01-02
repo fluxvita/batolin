@@ -361,6 +361,7 @@ const EXPECTED_PAGE_SCRIPTS = [
   "timeline-rail.js",
   "triage-dock.js",
   "wakes.js",
+  "work-hours.js",
 ];
 
 describe("visible", () => {
