@@ -395,6 +395,50 @@ export function applyLiveBoardStatus(targetPage, line, status) {
 }
 
 /**
+ * Returns attention items newly introduced by a post-`synced` live `board.follow` `status` update
+ * compared to the seat's previously known state object, so live blockers arriving while line
+ * backfill or background `msg.get` queues are still draining are never swallowed as initial
+ * baseline (#1315).
+ * @param {Record<string, unknown> | null | undefined} prevObj
+ * @param {Record<string, unknown>} nextObj
+ * @param {{
+ *   localDevice: string,
+ *   me: string,
+ *   priorityOverrides?: ReadonlyMap<string, "P0" | "P1" | "P2">,
+ *   localAccounts?: readonly Record<string, unknown>[],
+ * }} opts
+ * @returns {import("./threads.js").AttentionItem[]}
+ */
+export function collectNewLiveSeatAlerts(prevObj, nextObj, opts) {
+  const seat = typeof nextObj["seat"] === "string" ? nextObj["seat"] : "";
+  if (seat === "" || !isSeat(nextObj)) return [];
+  const overrides = /** @type {Map<string, "P0" | "P1" | "P2">} */ (
+    opts.priorityOverrides ?? new Map()
+  );
+  const accounts = opts.localAccounts ?? [];
+  const nextItems = attentionItems(
+    new Map([[seat, nextObj]]),
+    new Map(),
+    opts.localDevice,
+    overrides,
+    accounts,
+    { skipPersonMessages: true, me: opts.me },
+  );
+  if (nextItems.length === 0) return [];
+  if (prevObj === null || prevObj === undefined || !isSeat(prevObj)) return nextItems;
+  const prevItems = attentionItems(
+    new Map([[seat, prevObj]]),
+    new Map(),
+    opts.localDevice,
+    overrides,
+    accounts,
+    { skipPersonMessages: true, me: opts.me },
+  );
+  const prevKeys = new Set(prevItems.map((it) => it.key));
+  return nextItems.filter((it) => !prevKeys.has(it.key));
+}
+
+/**
  * Applies a live `board.follow` `gone` event for `(line, seat)`, marking the seat as live-touched
  * so an earlier in-flight `status.get` reply never puts it back (#1207).
  * @param {{
@@ -1084,6 +1128,12 @@ function startBrowserApp() {
     /** @type {Set<string>} */
     seenBoardNeedKeys: new Set(),
     seenBoardNeedsSeeded: false,
+    /** @type {Set<string>} */
+    boardSyncedLines: new Set(),
+    /** @type {Set<string>} */
+    pendingLiveAlertKeys: new Set(),
+    /** @type {Set<string>} */
+    pendingLiveBoardNeedKeys: new Set(),
     pendingLineSnapshots: 0,
     boardFollowingReceived: false,
     backfillDone: false,
@@ -2220,6 +2270,7 @@ function startBrowserApp() {
     page.archivedAlerts = readSetPref(`${PREF_ARCHIVED_PREFIX}${line}`);
     page.seenNudgeKeys = readSetPref(`${PREF_SEEN_NUDGES_PREFIX}${line}`);
     page.seenNudgesSeeded = false;
+    page.pendingLiveAlertKeys.clear();
     page.backfillDone = false;
     page.lineActivatedAt = Date.now();
     page.selectedNodes.clear();
@@ -2289,7 +2340,25 @@ function startBrowserApp() {
           page.msgFetching.delete(`${job.line}|${job.id}`);
           page.msgFetchActive--;
           pumpMsgFetchQueue();
-          if (page.msgFetchActive === 0 && page.msgFetchQueue.length === 0) draw();
+          const linePrefix = `${job.line}|`;
+          let lineStillPending = false;
+          if (job.line === page.line) {
+            for (const k of page.msgFetching) {
+              if (k.startsWith(linePrefix)) {
+                lineStillPending = true;
+                break;
+              }
+            }
+            if (!lineStillPending) {
+              lineStillPending = page.msgFetchQueue.some((q) => q.line === job.line);
+            }
+          }
+          if (
+            (page.msgFetchActive === 0 && page.msgFetchQueue.length === 0) ||
+            (job.line === page.line && !lineStillPending)
+          ) {
+            draw();
+          }
         });
     }
   }
@@ -2384,6 +2453,9 @@ function startBrowserApp() {
       if (page.boardId !== null) sendWs({ unfollow: page.boardId });
       page.boardEndReason = null;
       page.boardFollowingReceived = false;
+      page.boardSyncedLines.clear();
+      page.pendingLiveAlertKeys.clear();
+      page.pendingLiveBoardNeedKeys.clear();
       page.boardId = page.nextId++;
       sendWs({ follow: "board.follow", id: page.boardId, params: { lines: "all" } });
 
@@ -2463,6 +2535,23 @@ function startBrowserApp() {
       ) {
         const ln = ev["line"];
         const st = /** @type {Record<string, unknown>} */ (ev["status"]);
+        const seatName = typeof st["seat"] === "string" ? st["seat"] : "";
+        const prevObj = seatName !== "" ? page.allLines.get(ln)?.objects.get(seatName) : undefined;
+        if (seatName !== "" && page.boardSyncedLines.has(ln)) {
+          const freshLive = collectNewLiveSeatAlerts(prevObj, st, {
+            localDevice: page.localDevice,
+            me: page.me,
+            priorityOverrides: page.priorityOverrides,
+            localAccounts: collectLiveQuotaAccounts(),
+          });
+          for (const it of freshLive) {
+            if (ln === page.line) {
+              page.pendingLiveAlertKeys.add(it.key);
+            } else {
+              page.pendingLiveBoardNeedKeys.add(`other:${ln}:${it.seat ?? it.badge}:${it.kind}`);
+            }
+          }
+        }
         const seat = applyLiveBoardStatus(page, ln, st);
         if (seat !== "") {
           if (ln === (page.queueLine ?? page.line) && page.queueSeat === seat) {
@@ -2485,7 +2574,22 @@ function startBrowserApp() {
         }
         draw();
       } else if (kind === "inbox") {
-        applyDecisionInbox(normalizeDecisionInbox(ev));
+        const prevProposalIds = new Set(page.inbox.proposals.map((p) => p.proposal_id));
+        const prevJoinIds = new Set(page.inbox.joins.map((j) => j.index));
+        const nextInbox = normalizeDecisionInbox(ev);
+        if (page.boardFollowingReceived) {
+          for (const p of nextInbox.proposals) {
+            if (!prevProposalIds.has(p.proposal_id)) {
+              page.pendingLiveBoardNeedKeys.add(`proposal:${p.proposal_id}`);
+            }
+          }
+          for (const j of nextInbox.joins) {
+            if (!prevJoinIds.has(j.index)) {
+              page.pendingLiveBoardNeedKeys.add(`join:${j.index}`);
+            }
+          }
+        }
+        applyDecisionInbox(nextInbox);
         el("triage-dock").removeAttribute("data-sig");
         draw();
       } else if (kind === "for_you") {
@@ -2501,7 +2605,11 @@ function startBrowserApp() {
         hubNoticesCtrl.applySummary(ev);
       } else if (kind === "lines") {
         void loadLines();
+      } else if (kind === "lost") {
+        if (typeof ev["line"] === "string") page.boardSyncedLines.delete(ev["line"]);
+        draw();
       } else if (kind === "synced") {
+        if (typeof ev["line"] === "string") page.boardSyncedLines.add(ev["line"]);
         draw();
       }
       return;
@@ -2671,6 +2779,9 @@ function startBrowserApp() {
       page.ws = null;
       page.connected = false;
       page.boardId = null;
+      page.boardSyncedLines.clear();
+      page.pendingLiveAlertKeys.clear();
+      page.pendingLiveBoardNeedKeys.clear();
       page.localFollowId = null;
       page.statusId = null;
       page.logId = null;
@@ -3418,18 +3529,30 @@ function startBrowserApp() {
         });
       }
     }
+    const activeLinePrefix = `${activeLine}|`;
+    let activeMsgInFlight = 0;
+    for (const k of page.msgFetching) {
+      if (k.startsWith(activeLinePrefix)) activeMsgInFlight += 1;
+    }
+    let activeMsgQueued = 0;
+    for (const job of page.msgFetchQueue) {
+      if (job.line === activeLine) activeMsgQueued += 1;
+    }
     const nudgeEval = evaluateLiveNudges({
       seeded: page.seenNudgesSeeded,
       backfillDone: page.backfillDone,
-      inFlightCount: page.msgFetching.size,
-      queueLength: page.msgFetchQueue.length,
+      inFlightCount: activeMsgInFlight,
+      queueLength: activeMsgQueued,
       seenKeys: page.seenNudgeKeys,
+      liveAlertKeys: page.pendingLiveAlertKeys,
       lineActivatedAt: page.lineActivatedAt,
       alerts: lineItems,
       doneThreads,
     });
     const wasSeeded = page.seenNudgesSeeded;
     page.seenNudgesSeeded = nudgeEval.nextSeeded;
+    for (const it of lineItems) page.pendingLiveAlertKeys.delete(it.key);
+    if (page.seenNudgesSeeded) page.pendingLiveAlertKeys.clear();
     if (nudgeEval.changed && page.line !== null) {
       writePref(`${PREF_SEEN_NUDGES_PREFIX}${page.line}`, JSON.stringify([...page.seenNudgeKeys]));
     }
@@ -3453,12 +3576,23 @@ function startBrowserApp() {
       page.msgFetching.size > 0 ||
       page.msgFetchQueue.length > 0
     ) {
-      for (const k of boardNeedKeys) page.seenBoardNeedKeys.add(k);
+      for (const k of boardNeedKeys) {
+        const isLiveNeed = page.pendingLiveBoardNeedKeys.has(k);
+        page.pendingLiveBoardNeedKeys.delete(k);
+        if (isLiveNeed && !page.seenBoardNeedKeys.has(k)) {
+          page.seenBoardNeedKeys.add(k);
+          hasFreshBoardNeed = true;
+        } else {
+          page.seenBoardNeedKeys.add(k);
+        }
+      }
       if (readyToSeedBoardNeeds) {
         page.seenBoardNeedsSeeded = true;
+        page.pendingLiveBoardNeedKeys.clear();
       }
     } else {
       for (const k of boardNeedKeys) {
+        page.pendingLiveBoardNeedKeys.delete(k);
         if (!page.seenBoardNeedKeys.has(k)) {
           page.seenBoardNeedKeys.add(k);
           hasFreshBoardNeed = true;

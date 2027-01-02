@@ -50,7 +50,9 @@ function rememberSeenKey(seenKeys, key, maxSize = MAX_SEEN_NUDGE_KEYS) {
 /**
  * Gates live nudge / desktop notification emission against initial line backfill and reload replay:
  *   - Never flips `seeded` to `true` until `backfillDone && inFlightCount === 0 && queueLength === 0`.
- *   - Silently absorbs existing alerts, done threads, and completions while seeding.
+ *   - Silently absorbs existing alerts, done threads, and completions while seeding, except alerts
+ *     explicitly marked in `liveAlertKeys` (live post-`synced` `board.follow` transitions observed
+ *     while line backfill or message fetches are still draining, #1315).
  *   - Ignores historical done threads / completions whose timestamp predates
  *     `lineActivatedAt - HISTORICAL_NUDGE_GRACE_MS`.
  *
@@ -63,6 +65,7 @@ function rememberSeenKey(seenKeys, key, maxSize = MAX_SEEN_NUDGE_KEYS) {
  *   inFlightCount: number,
  *   queueLength: number,
  *   seenKeys: Set<string>,
+ *   liveAlertKeys?: ReadonlySet<string>,
  *   lineActivatedAt: number,
  *   alerts: readonly A[],
  *   doneThreads: readonly D[],
@@ -83,8 +86,14 @@ export function evaluateLiveNudges(opts) {
   let changed = false;
 
   if (!opts.seeded) {
+    /** @type {A[]} */
+    const freshAlerts = [];
+    const liveKeys = opts.liveAlertKeys;
     for (const a of opts.alerts) {
-      if (rememberSeenKey(opts.seenKeys, a.key, maxKeys)) changed = true;
+      if (rememberSeenKey(opts.seenKeys, a.key, maxKeys)) {
+        changed = true;
+        if (liveKeys?.has(a.key) === true) freshAlerts.push(a);
+      }
     }
     for (const d of opts.doneThreads) {
       if (rememberSeenKey(opts.seenKeys, d.key, maxKeys)) changed = true;
@@ -95,7 +104,7 @@ export function evaluateLiveNudges(opts) {
     return {
       nextSeeded: readyToSeed,
       changed,
-      freshAlerts: [],
+      freshAlerts,
       freshDone: [],
       freshCompletions: [],
     };

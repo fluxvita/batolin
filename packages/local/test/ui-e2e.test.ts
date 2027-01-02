@@ -9643,7 +9643,7 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
             send(frame) {
               try {
                 const m = JSON.parse(frame);
-                if (m.follow === "board.follow") window.__board = { ws: this, id: m.id };
+                if (m.follow === "board.follow") ${BOARD_FOLLOWED}
                 if (m.id !== undefined && (m.op !== undefined || m.follow === "board.follow")) {
                   window.__wsInFlight.add(m.id);
                 }
@@ -9686,7 +9686,7 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
 
     const waitLineSettled = async (cdp: CdpSession) => {
       await cdp.waitFor(
-        "document.querySelector('#territory-graph [data-seat=\"api\"]') !== null && window.__wsInFlight.size === 0 && window.__fetchInFlight === 0",
+        'document.getElementById("line-select")?.value === "team-line" && document.querySelector(\'#territory-graph [data-seat="sam-core"]\') !== null && window.__board?.syncedLines?.["team-line"] === true && window.__wsInFlight.size === 0 && window.__fetchInFlight === 0',
       );
       await cdp.eval("new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))");
       await cdp.waitFor("window.__wsInFlight.size === 0 && window.__fetchInFlight === 0");
@@ -9936,6 +9936,72 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
           desktopDisabled: true,
           desktopChecked: false,
         });
+        assert.deepEqual(cdp.pageErrors, []);
+        assert.deepEqual(cdp.consoleErrors, []);
+      } finally {
+        await closePage(cdp, targetId);
+      }
+    }
+
+    // 5. Live post-synced blocker arriving while line backfill is still in flight still shows the hint (#1315)
+    {
+      const { cdp, targetId } = await openPage("about:blank");
+      try {
+        await installBoardAndNotifShim(cdp, "default", "granted");
+        await cdp.send("Page.addScriptToEvaluateOnNewDocument", {
+          source: `(() => {
+            const prevFetch = window.fetch.bind(window);
+            let releaseLogQuery = null;
+            window.__teamLogQueryHeld = false;
+            window.__releaseTeamLogQuery = () => {
+              if (releaseLogQuery !== null) {
+                const fn = releaseLogQuery;
+                releaseLogQuery = null;
+                fn();
+              }
+            };
+            window.fetch = (input, init) => {
+              try {
+                const body = typeof init?.body === "string" ? JSON.parse(init.body) : null;
+                if (
+                  body &&
+                  body.op === "log.query" &&
+                  body.line === "team-line" &&
+                  !window.__teamLogQueryHeld &&
+                  document.getElementById("line-select")?.value === "team-line"
+                ) {
+                  window.__teamLogQueryHeld = true;
+                  return new Promise((resolve) => {
+                    releaseLogQuery = () => resolve(prevFetch(input, init));
+                  });
+                }
+              } catch {}
+              return prevFetch(input, init);
+            };
+          })();`,
+        });
+        await cdp.send("Page.navigate", { url: `http://127.0.0.1:${demoPort}/` });
+        await cdp.waitFor(
+          'document.getElementById("status")?.classList.contains("on") && window.__board?.syncedLines?.["team-line"] === true && (document.getElementById("line-select")?.options.length ?? 0) > 0',
+        );
+        await cdp.chooseLine("team-line");
+        await cdp.waitFor("window.__teamLogQueryHeld === true");
+        assert.equal(
+          await cdp.eval<boolean>('document.getElementById("desktop-notify-hint").hidden'),
+          true,
+          "hint stays hidden during in-flight backfill before a live blocker arrives",
+        );
+
+        await cdp.eval(pushBlockedSeat("api", "Mid-backfill deploy approval"));
+        await cdp.waitFor('!document.getElementById("desktop-notify-hint").hidden');
+
+        await cdp.eval("window.__releaseTeamLogQuery()");
+        await waitLineSettled(cdp);
+        assert.equal(
+          await cdp.eval<boolean>('document.getElementById("desktop-notify-hint").hidden'),
+          false,
+          "hint remains visible once backfill finishes draining",
+        );
         assert.deepEqual(cdp.pageErrors, []);
         assert.deepEqual(cdp.consoleErrors, []);
       } finally {
