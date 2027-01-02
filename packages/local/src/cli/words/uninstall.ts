@@ -44,7 +44,7 @@ export const en = {
   delete_hub_no_backup:
     "delete the data directory {dir}, the LAN hub's data (hub/) with it: the network ends for good, as there is no backup of it. Every computer would have to join a new one. To back it up first: batolin hub backup <file>",
   delete_hub_old_backup:
-    "delete the data directory {dir}, the LAN hub's data (hub/) with it: the network ends for good, as the backups of it were made before its certificate changed. Every computer would have to join a new one. To back it up first: batolin hub backup <file>",
+    "delete the data directory {dir}, the LAN hub's data (hub/) with it: the network ends here. The backups of it were made before its certificate changed: one of them still brings back its accounts, lines and rules, and every computer has to join again. To back it up first: batolin hub backup <file>",
   delete_hub_backup:
     "delete the data directory {dir}, the LAN hub's data (hub/) with it: the network ends here. It can be brought back from the backup made at {time}, as it was then, if you still have that file and its passphrase: batolin hub restore <file>",
   delete_hub_backup_at:
@@ -176,8 +176,8 @@ export const zh: Chinese<typeof en> = {
     "删掉数据目录 {dir}，连同中枢的数据（hub/）：没有备份，网络从此没有了，恢复不了。每台电脑都要重新加入一个新的。想先备份：batolin hub backup <文件>",
   ],
   delete_hub_old_backup: [
-    "a1f21702",
-    "删掉数据目录 {dir}，连同中枢的数据（hub/）：备份都是换证书以前做的，用不上，网络从此没有了，恢复不了。每台电脑都要重新加入一个新的。想先备份：batolin hub backup <文件>",
+    "9caceb44",
+    "删掉数据目录 {dir}，连同中枢的数据（hub/）：网络在这里就没有了。备份都是换证书以前做的：还能恢复出账号、line 和规则，但每台电脑都要重新加入。想先备份：batolin hub backup <文件>",
   ],
   delete_hub_backup: [
     "0c890dd6",

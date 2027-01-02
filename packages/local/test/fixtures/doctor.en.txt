@@ -366,7 +366,7 @@ the LAN hub at https://192.0.2.7:7443 was restored from a backup (seen 2026-12-2
 # hub_no_backup
 the LAN hub has never been backed up: should this machine be lost, every device joins a new network. batolin hub backup <file>, kept on another machine
 # hub_backup_of_no_use
-the LAN hub has a new certificate since its last backup, which is of no use now: should this machine be lost, every device joins a new network. batolin hub backup <file>, kept on another machine
+the LAN hub has a new certificate since its last backup: should this computer be lost, that backup still brings back its accounts, lines and rules, and every computer has to join again. batolin hub backup <file>, kept on another computer
 # hub_backup_old
 the LAN hub was last backed up at 2026-12-26 01:00: should this machine be lost, what was changed since is lost with it. batolin hub backup <file>, kept on another machine
 # hub_offline_long

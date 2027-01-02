@@ -113,7 +113,10 @@ describe("uninstall on a LAN hub's computer (5.11)", () => {
     writeLastBackup(dir, { at, fingerprint, path: inside });
     assert.match(goes(), back(), "moved away already");
     writeLastBackup(dir, { at, fingerprint: "B".repeat(43), path: outside });
-    assert.match(goes(), /for good, as the backups of it were made before its certificate/);
+    assert.match(
+      goes(),
+      /ends here\. The backups of it were made before its certificate changed: one of them still brings back .* has to join again\. To back it up first/,
+    );
   });
 
   // Fails if it does not say this computer is the hub (every other device losing its hub) and

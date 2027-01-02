@@ -583,7 +583,7 @@ btl hub accept
 this device is the hub now (pid 7718), at https://192.168.1.21:7443
 certificate fingerprint: o9etC8ZcFBAjYEEvdVs-mLk03gCTeJq2MdYITfciUGo, epoch 2
 the other devices follow it on their own (hub.moved)
-Backups made before are of no use any more. Make a new one now: batolin hub backup <file>
+Your computers would not follow a hub restored from an earlier backup. Make a new one now: batolin hub backup <file>
 ```
 
 旧中枢把一切交出去，再告诉每台设备新中枢在哪里。box 仍是这个网络的一台设备，也连到新中枢。
@@ -779,7 +779,7 @@ btl hub superseded
 
 它显示另一个中枢的证书核对码。只有你恢复的那台电脑上 `btl hub status` 显示同一个码，那才是你的。答是，旧中枢挪到 `~/.batolin/hub.superseded-<时刻>/`，什么都不删，这台电脑加入恢复出来的中枢。答不是，那就是别人拿到了你的备份：旧中枢照常跑，你给它换一张新证书（见下）。答错了，用 `btl hub restore <那个目录> --stale` 找回来。找另一个中枢靠 mDNS：网络挡住它时找不到。
 
-一份备份只管用到中枢换证书为止：恢复、移交（8.7）或者 rekey 之后，要重新备份。
+恢复、移交（8.7）或者 rekey 之后，中枢换了证书，要重新备份：用以前的备份恢复，账号、line 和规则还在，但每台电脑都要重新加入。
 
 备份或者它的口令可能落到别人手里时，给中枢换一张新证书，在管理员的任何一台设备上，用你的口令确认：
 

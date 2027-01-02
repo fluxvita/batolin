@@ -100,7 +100,7 @@ administrator: lan:alice
 idle sleep: held off
 devices connected: 2
 joins waiting for approval: 0
-last backup: 2026-12-26 01:00, of an earlier certificate: of no use now
+last backup: 2026-12-26 01:00, of an earlier certificate: with it every computer has to join again
 log: /home/alice/.batolin/hub/hub.log
 
 # stopped by a person

@@ -123,7 +123,7 @@ export const en = {
     "One that does not: batolin device rejoin <device> here, then batolin device join --lan {address} --rejoin, on it.",
   not_yet_done: "Not yet done here: {what}",
   backup_again:
-    "Backups made before are of no use any more. Make a new one now: batolin hub backup <file>",
+    "Your computers would not follow a hub restored from an earlier backup. Make a new one now: batolin hub backup <file>",
   not_started: "the hub is restored, and did not start: {why}. batolin hub start starts it",
 
   started_as_is:
@@ -350,7 +350,10 @@ export const zh: Chinese<typeof en> = {
     "没有跟过来的：先在这里执行 batolin device rejoin <device>，再在那台上执行 batolin device join --lan {address} --rejoin。",
   ],
   not_yet_done: ["29b8aecc", "还没有做的：{what}"],
-  backup_again: ["43f0ad01", "以前的备份都没有用了。现在就再备份一次：batolin hub backup <file>"],
+  backup_again: [
+    "0adce89f",
+    "从以前的备份恢复出来的中枢，你的电脑都不认了。现在就再备份一次：batolin hub backup <file>",
+  ],
   not_started: ["5003c538", "中枢恢复好了，但是没有起来：{why}。要启动它：batolin hub start"],
 
   started_as_is: [

@@ -581,7 +581,7 @@ btl hub accept
 this device is the hub now (pid 7718), at https://192.168.1.21:7443
 certificate fingerprint: o9etC8ZcFBAjYEEvdVs-mLk03gCTeJq2MdYITfciUGo, epoch 2
 the other devices follow it on their own (hub.moved)
-Backups made before are of no use any more. Make a new one now: batolin hub backup <file>
+Your computers would not follow a hub restored from an earlier backup. Make a new one now: batolin hub backup <file>
 ```
 
 The old hub hands everything over, then tells each device where the new one is. box stays a device of the network and connects to the new hub too.
@@ -777,7 +777,7 @@ btl hub superseded
 
 It shows the code of the other hub's certificate. It is yours only if `btl hub status` on the computer you restored on shows the same code. If you say yes, the old hub is put aside in `~/.batolin/hub.superseded-<time>/`, nothing deleted, and that computer joins the restored hub. If you say no, somebody else has your backup: the old hub goes on, and you give it a new certificate (below). A yes that was wrong is undone with `btl hub restore <that directory> --stale`. The hub is looked for by mDNS: on a network that blocks it, nothing is found.
 
-A backup works until the hub's certificate changes: after a restore, a hand-over (8.7) or a rekey, make a new one.
+After a restore, a hand-over (8.7) or a rekey the hub has a new certificate: make a new backup. An earlier one still brings back accounts, lines and rules, but every computer has to join again.
 
 If a backup or its passphrase may be in other hands, give the hub a new certificate, on any device of the administrator, confirmed with your passphrase:
 
