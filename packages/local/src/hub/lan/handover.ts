@@ -208,6 +208,11 @@ export class Handover {
     return this.active() !== null;
   }
 
+  /** Whether this hub has been handed over (`moved`, not merely `moving`). */
+  handedOver(): boolean {
+    return this.row("state = 'moved'") !== null;
+  }
+
   /** The hub.moved event, once handed over; null before. */
   movedEvent(): Record<string, unknown> | null {
     const r = this.row("state = 'moved'");

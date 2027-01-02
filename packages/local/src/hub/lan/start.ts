@@ -45,7 +45,7 @@ import { LAN_CHAIN, lanAdmin, lanAdmission, lanProviders } from "./accounts.ts";
 import { listenProblem } from "./addresses.ts";
 import { Admissions } from "./admissions.ts";
 import { admit } from "./admitting.ts";
-import { keepAwake } from "./awake.ts";
+import { type Awake, keepAwake } from "./awake.ts";
 import { keepHubBefore } from "./before-upgrade.ts";
 import { revokeConfirmKeysOfDevice } from "./confirm-keys.ts";
 import { Confirming } from "./confirming.ts";
@@ -518,6 +518,7 @@ export async function startLanHub(dir: string, options: LanHubOptions = {}): Pro
       log,
       ...now,
     });
+    let awake: Awake | null = null;
     handover = new Handover({
       db,
       relayDb,
@@ -531,7 +532,10 @@ export async function startLanHub(dir: string, options: LanHubOptions = {}): Pro
       epoch: hub.file.epoch,
       keyPem: hub.keyPem,
       movedAll: (event) => devices?.movedAll(event),
-      moved: () => kept.handedOver(),
+      moved: () => {
+        kept.handedOver();
+        awake?.release("hub handed over");
+      },
       resume: () => relay.resume(),
       retire: () => retire(),
       ...(options.addressCheck === undefined ? {} : { addressCheck: options.addressCheck }),
@@ -716,9 +720,15 @@ export async function startLanHub(dir: string, options: LanHubOptions = {}): Pro
     // authorized with the holder's key (process.ts holderAuthorization: a MAC over the method,
     // the path, a time and a nonce; the key is never sent). Only a process of the same user can
     // read the key (the recorded address, the owner's only).
-    // Not to sleep while idle, unless hub.json allows it (5.11): as long as this process runs.
-    const awake = keepAwake({ allow: hub.file.allow_idle_sleep === true, log });
-    cleanup.push(() => awake.stop());
+    // Not to sleep while idle, unless hub.json allows it (5.11) or this hub is already handed
+    // over and only points stragglers to its successor (#1311).
+    const startedAwake = keepAwake({
+      allow: hub.file.allow_idle_sleep === true,
+      ...(handOver.handedOver() ? { notNeeded: "hub handed over" } : {}),
+      log,
+    });
+    awake = startedAwake;
+    cleanup.push(() => startedAwake.stop());
     const status = holderRoute(holderRequests, STATUS_REQUEST, (_req, res) => {
       sendJson(res, 200, {
         pid: process.pid,
@@ -729,7 +739,7 @@ export async function startLanHub(dir: string, options: LanHubOptions = {}): Pro
         online_devices: deviceServer.connectedCount(),
         // The joins waiting for approval (join.list's), for hub status (5.11).
         pending_joins: joining.waitingCount(),
-        idle_sleep: awake.status(),
+        idle_sleep: startedAwake.status(),
       });
     });
     const resetRequest = { method: "POST", path: HUB_USER_RESET_PATH };

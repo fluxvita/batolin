@@ -9,7 +9,7 @@ import { type LastFailure, mayBeKeptOff } from "../cloud/local-network.ts";
 import { answered, type HubStatus, hubDir, hubStatus } from "../hub/lan/control.ts";
 import { readHub } from "../hub/lan/hub-data.ts";
 import { discover, type Found } from "../hub/lan/mdns/service.ts";
-import { hubContents, hubStanding, leftHub } from "../local/hub-standing.ts";
+import { allDevicesFollowed, hubContents, hubStanding, leftHub } from "../local/hub-standing.ts";
 import { VERSION } from "../version.ts";
 import { mayStop, newerThanThis, opensStorage, startAgain } from "./hub-renew.ts";
 import { copyKept } from "./kept-copy.ts";
@@ -260,6 +260,16 @@ export async function hubMachineChecks(
   if (s === null) return [];
   const out: Finding[] = [];
   const host = "hub";
+  const moved = s.moved_away?.state === "moved" ? s.moved_away : null;
+  const allFollowed =
+    moved !== null &&
+    allDevicesFollowed(
+      home,
+      s.network_id,
+      moved.device,
+      typeof moved.epoch === "number" ? moved.epoch : s.epoch + 1,
+    );
+  const movedExpired = moved !== null && typeof moved.exp === "number" && now >= moved.exp * 1000;
   const standing = hubStanding(home);
   if (s.not_answering !== null) {
     out.push({
@@ -268,7 +278,7 @@ export async function hubMachineChecks(
       host,
       message: say("hub_not_answering", { pid: String(s.not_answering.pid), path: s.log }),
     });
-  } else if ((s.enabled || s.running) && standing.state === "left") {
+  } else if (moved === null && (s.enabled || s.running) && standing.state === "left") {
     out.push({
       level: "warning",
       code: "hub_left",
@@ -277,12 +287,20 @@ export async function hubMachineChecks(
         what: leftHub(standing, language),
       }),
     });
-  } else if (s.enabled && !s.running) {
+  } else if (s.enabled && !s.running && !(allFollowed || movedExpired)) {
     out.push({
       level: "error",
       code: "hub_not_running",
       host,
       message: say("hub_not_running", { path: s.log }),
+    });
+  }
+  if (moved !== null) {
+    out.push({
+      level: "info",
+      code: "hub_handed_over",
+      host,
+      message: say(allFollowed ? "hub_handed_over_done" : "hub_handed_over"),
     });
   }
   // Not one handed over: that has a successor by right.
@@ -310,8 +328,10 @@ export async function hubMachineChecks(
     });
   }
   // Unknown (config.json not adopted) is taken as attached, as hub start takes it.
+  // A hub already handed over holds no active network data of its own, so neither same-user
+  // isolation nor idle-sleep suppression applies to what is left of it (#1311).
   const attached = !Array.isArray(configuredAccounts) || configuredAccounts.length > 0;
-  if (attached) {
+  if (moved === null && attached) {
     out.push({
       level: "warning",
       code: "hub_same_user",
@@ -319,7 +339,7 @@ export async function hubMachineChecks(
       message: say("hub_same_user"),
     });
   }
-  if (s.idle_sleep?.state === "unavailable") {
+  if (moved === null && s.idle_sleep?.state === "unavailable") {
     out.push({
       level: "info",
       code: "hub_idle_sleep",
@@ -352,8 +372,9 @@ export async function hubMachineChecks(
   if (kept !== null) out.push({ level: "info", code: "hub_copy_kept", host, message: kept });
   const listen = hub.file.listen;
   // Only an address it stopped listening on (listen.lost): a hub on loopback from the start
-  // (--listen 127.0.0.1) has none.
-  if (listen.address === null && typeof listen.lost === "string") {
+  // (--listen 127.0.0.1) has none. A hub already handed over only points the way, so losing its
+  // old LAN address is not an error (#1311).
+  if (moved === null && listen.address === null && typeof listen.lost === "string") {
     out.push({
       level: "error",
       code: "hub_lan_lost",

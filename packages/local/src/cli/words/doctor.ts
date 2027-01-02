@@ -372,6 +372,10 @@ export const en = {
     "the LAN hub here is enabled, and not started: {what}. If it is not wanted: batolin hub remove",
   hub_not_running:
     "the LAN hub is enabled on this machine but not running: batolin hub start (its log: {path})",
+  hub_handed_over:
+    "what is left of the LAN hub that was handed over is still here: it only tells computers that have not followed yet where the network went. Once every computer has followed, remove it with batolin hub remove",
+  hub_handed_over_done:
+    "what is left of the LAN hub that was handed over is still here, and every computer has already followed: it is no longer needed; remove it with batolin hub remove",
   hub_says: "the LAN hub: {what}",
   hub_same_user:
     "the LAN hub's data is this user's, and this user's sessions (attached to a host account) can change it directly: a separate operating system user for the hub is recommended",
@@ -989,6 +993,14 @@ export const zh: Chinese<typeof en> = {
   hub_not_running: [
     "953444aa",
     "这台电脑上的局域网中枢启用着，却没有在运行：batolin hub start（日志：{path}）",
+  ],
+  hub_handed_over: [
+    "bd586b55",
+    "移交走的局域网中枢还留在这里：它现在只负责告诉还没跟过去的电脑网络搬到了哪里。等每台电脑都跟过去之后，执行 batolin hub remove 清掉它",
+  ],
+  hub_handed_over_done: [
+    "d3ee9dd9",
+    "移交走的局域网中枢还留在这里，每台电脑都已经跟过去了，不再需要它。执行 batolin hub remove 清掉它",
   ],
   hub_says: ["aac1d036", "局域网中枢：{what}"],
   hub_same_user: [

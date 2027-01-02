@@ -28,6 +28,11 @@ export type AwakeState =
 export interface AwakeOptions {
   /** hub.json's allow_idle_sleep: no request. */
   allow: boolean;
+  /**
+   * When idle-sleep suppression is not needed for another reason (e.g. a hub already handed over):
+   * no helper is started and `hub.log` records this reason instead of `--allow-idle-sleep`.
+   */
+  notNeeded?: string;
   /** The hub's own pid: the helper ends with it. */
   pid?: number;
   platform?: string;
@@ -50,8 +55,10 @@ export const AWAKE_SPAWN: SpawnOptions = {
 
 export interface Awake {
   status(): AwakeState;
-  /** The helper process's pid, or null (none started). */
+  /** The helper process's pid, or null (none started or already released). */
   helperPid(): number | null;
+  /** Ends the helper early while the hub stays up (e.g. handed over) and marks sleep allowed. */
+  release(reason: string): void;
   /** Ends the helper (the hub stopping). */
   stop(): void;
 }
@@ -100,21 +107,42 @@ export function awakeCommand(
 
 /** Requests that the machine not sleep while idle, for as long as the hub runs (unless allowed). */
 export function keepAwake(o: AwakeOptions): Awake {
+  if (o.notNeeded !== undefined) {
+    o.log(`idle sleep: not held off (${o.notNeeded})`);
+    return {
+      status: () => ({ state: "allowed" }),
+      helperPid: () => null,
+      release: () => {},
+      stop: () => {},
+    };
+  }
   if (o.allow) {
     o.log("idle sleep: allowed (--allow-idle-sleep)");
-    return { status: () => ({ state: "allowed" }), helperPid: () => null, stop: () => {} };
+    return {
+      status: () => ({ state: "allowed" }),
+      helperPid: () => null,
+      release: () => {},
+      stop: () => {},
+    };
   }
   const cmd = awakeCommand(o.platform ?? process.platform, o.pid ?? process.pid, o.exists);
   if ("none" in cmd) {
     o.log(`idle sleep: not requested: ${cmd.none}`);
+    let state: AwakeState = { state: "unavailable", reason: cmd.none };
     return {
-      status: () => ({ state: "unavailable", reason: cmd.none }),
+      status: () => state,
       helperPid: () => null,
+      release: (reason) => {
+        if (state.state === "allowed") return;
+        state = { state: "allowed" };
+        o.log(`idle sleep: released (${reason})`);
+      },
       stop: () => {},
     };
   }
   let state: AwakeState = { state: "requested" };
   let stopping = false;
+  let released = false;
   let stderr = "";
   const child = (o.spawn ?? spawn)(cmd.file, cmd.args, AWAKE_SPAWN);
   child.stderr?.setEncoding("utf8");
@@ -137,7 +165,15 @@ export function keepAwake(o: AwakeOptions): Awake {
   o.log(`idle sleep: held off (${cmd.file})`);
   return {
     status: () => state,
-    helperPid: () => child.pid ?? null,
+    helperPid: () => (released ? null : (child.pid ?? null)),
+    release: (reason) => {
+      if (released) return;
+      released = true;
+      stopping = true;
+      state = { state: "allowed" };
+      o.log(`idle sleep: released (${reason})`);
+      if (child.exitCode === null && child.signalCode === null) child.kill("SIGTERM");
+    },
     stop: () => {
       stopping = true;
       if (child.exitCode === null && child.signalCode === null) child.kill("SIGTERM");
