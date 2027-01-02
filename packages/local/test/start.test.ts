@@ -298,8 +298,12 @@ describe("batolin start --account on a new computer (#1278)", () => {
     assert.deepEqual(configOf(s), { scan: [{ CLAUDE_CONFIG_DIR: s.elsewhere }] });
   });
 
-  /** `start --yes`, as after an upgrade, while a Claude Code session of the account `dir` runs. */
-  const whileRuns = async (s: Awaited<ReturnType<typeof serve>>, dir: string) => {
+  /** start while a Claude Code session of the account `dir` runs: `--yes`, or in `term`. */
+  const whileRuns = async (
+    s: Awaited<ReturnType<typeof serve>>,
+    dir: string,
+    { argv = [], term }: { argv?: string[]; term?: ReturnType<typeof terminal> } = {},
+  ) => {
     const uid = process.getuid?.() ?? 0;
     const claudeRuns = { ppid: 1, uid, start: null, exe: "claude", args: "claude" };
     const commands = TEST_COMMANDS.map((c) =>
@@ -311,12 +315,19 @@ describe("batolin start --account on a new computer (#1278)", () => {
           })
         : c,
     );
-    const stdout = new PassThrough();
+    const stdout = term?.stdout ?? new PassThrough();
     const out: string[] = [];
     stdout.on("data", (d: Buffer) => out.push(d.toString()));
-    const io = { env: s.env, stdin: Readable.from([]), stdout, stderr: new PassThrough() };
-    await main(["start", "--yes", "--json"], io, commands);
-    return dirsOf(JSON.parse(out.join("")));
+    const env = { ...s.env, NO_COLOR: "1" };
+    const io = { env, stdin: term?.stdin ?? Readable.from([]), stdout, stderr: new PassThrough() };
+    await main(
+      ["start", "--json", ...(term === undefined ? ["--yes"] : []), ...argv],
+      io,
+      commands,
+    );
+    await new Promise((r) => setImmediate(r));
+    const text = out.join("");
+    return dirsOf(JSON.parse(text.slice(text.lastIndexOf('{"local"'))));
   };
 
   // Fails if the account left alone, or one taken out, comes in by itself at the next start, because
@@ -328,6 +339,17 @@ describe("batolin start --account on a new computer (#1278)", () => {
     await go(s, "--account", s.elsewhere);
     assert.deepEqual(await whileRuns(s, work), [s.elsewhere, work], "one not decided about is");
     assert.deepEqual(await whileRuns(s, claude(s)), [s.elsewhere, work]);
+    const other = join(s.home, ".claude-more");
+    mkdirSync(join(other, "projects"), { recursive: true });
+    const named = await whileRuns(s, claude(s), { argv: ["--account", other] });
+    assert.deepEqual(named, [s.elsewhere, work, other]);
+    // In a terminal it is in the list, not marked, and Enter leaves it so.
+    mkdirSync(join(s.home, ".claude-new", "projects"), { recursive: true });
+    const term = terminal();
+    const run = whileRuns(s, claude(s), { term });
+    await term.type("Add a path", KEY.enter);
+    assert.deepEqual(await run, [s.elsewhere, work, other]);
+    assert.match(term.out(), /◻ ~\/\.claude \(/);
     assert.deepEqual(readdirSync(claude(s), { recursive: true }), before);
     assert.equal((await cli(["account", "add", claude(s), "--yes"], s.env)).code, EXIT.ok);
     assert.ok((await whileRuns(s, claude(s))).includes(claude(s)), "asked for, it is in");
