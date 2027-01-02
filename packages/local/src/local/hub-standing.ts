@@ -94,6 +94,49 @@ export function hubContents(home: string): HubContents | null {
   }
 }
 
+/**
+ * Whether every non-revoked device recorded in the handed-over hub's storage is locally proven to
+ * have moved to the new hub (`targetEpoch`, on `targetDevice`), with zero false positives (#1311):
+ * - true only when control.db is readable, `targetDevice` is known, and every non-revoked device
+ *   is either `targetDevice` (the successor hub's device) or a local registration of this computer
+ *   already at `epoch >= targetEpoch` on `networkId`.
+ * - false whenever another non-revoked device exists, this computer has not followed yet, or
+ *   storage cannot be read.
+ */
+export function allDevicesFollowed(
+  home: string,
+  networkId: string,
+  targetDevice: string | null | undefined,
+  targetEpoch: number,
+): boolean {
+  if (typeof targetDevice !== "string" || targetDevice === "") return false;
+  let db: DatabaseSync | null = null;
+  let ids: string[];
+  try {
+    db = new DatabaseSync(join(hubDir(home), "control.db"), {
+      readOnly: true,
+      timeout: BUSY_TIMEOUT_MS,
+    });
+    ids = (
+      db.prepare("SELECT id FROM devices WHERE revoked_at IS NULL").all() as { id: string }[]
+    ).map((r) => r.id);
+  } catch {
+    return false;
+  } finally {
+    db?.close();
+  }
+  const followedHere = new Set<string>();
+  for (const reg of usableRegistrations(home)) {
+    if (reg.file.network_id !== networkId || (reg.file.epoch ?? 0) < targetEpoch) continue;
+    if (typeof reg.file.device_id === "string" && reg.file.device_id !== "") {
+      followedHere.add(reg.file.device_id);
+    }
+    const key = readDeviceKey(reg.dir);
+    if (key.kind === "present") followedHere.add(key.key.thumbprint);
+  }
+  return ids.every((id) => id === targetDevice || followedHere.has(id));
+}
+
 /** Which devices take part in which lines, by the hub here; null when it cannot be read. */
 export function linesTaken(home: string): { device: string; name: string; line: string }[] | null {
   let db: DatabaseSync | null = null;

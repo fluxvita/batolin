@@ -208,10 +208,12 @@ describe("the hub's machine (5.11)", () => {
   it("no backup of use: info, with other devices to lose it only", async (t) => {
     const home = hubIn(t, followed);
     const said = async (o: Partial<HubStatus>) =>
-      (await hubMachineChecks("en", home, [], async () => status(o), false, NOW)).map(
-        (f) =>
-          `${f.level} ${f.code} ${/never|new certificate|last backed up/.exec(f.message)?.[0]}`,
-      );
+      (await hubMachineChecks("en", home, [], async () => status(o), false, NOW))
+        .filter((f) => f.code === "hub_backup")
+        .map(
+          (f) =>
+            `${f.level} ${f.code} ${/never|new certificate|last backed up/.exec(f.message)?.[0]}`,
+        );
     const at = (days: number) => new Date(NOW - days * DAY).toISOString();
     const db = openLanStores(hubDir(home));
     t.after(() => {
@@ -282,6 +284,203 @@ describe("the hub's machine (5.11)", () => {
         JSON.stringify(listen),
       );
     }
+  });
+
+  // Fails if a hub handed over (`moved`) still triggers LAN-lost error, same-user warning, or
+  // idle-sleep info; if it does not report one clear info with `batolin hub remove`; if it claims
+  // every computer has followed when this computer or a third non-revoked device has not; or if
+  // it reports `hub_not_running` error once every computer has followed (or hub.moved expired).
+  it("handed over (moved): single info, no LAN/same-user/idle-sleep complaints, two-tier followed check (#1311)", async (t) => {
+    const home = hubIn(t, { ...followed, address: null, lost: "192.168.1.20" });
+    const db = openLanStores(hubDir(home));
+    t.after(() => {
+      db.control.close();
+      db.relay.close();
+    });
+    const me = deviceKey(home).thumbprint;
+    const cert = makeCertificate("new-hub");
+    const writeReg = (epoch: number) =>
+      writeCloudFile(home, {
+        origin: "https://192.168.1.30:7443",
+        device_id: me,
+        device_name: "laptop",
+        mode: "lan",
+        certificate: cert.der.toString("base64url"),
+        fingerprint: certificateFingerprint(cert.der),
+        network_id: NET,
+        epoch,
+      });
+    db.control.exec("INSERT INTO users (id, created) VALUES ('u', '2026-01-01')");
+    db.control
+      .prepare("INSERT INTO devices (id, user, name, created) VALUES (?, 'u', ?, '2026-01-01')")
+      .run(me, "laptop");
+    db.control
+      .prepare("INSERT INTO devices (id, user, name, created) VALUES (?, 'u', ?, '2026-01-01')")
+      .run("target-dev", "mini");
+    db.control
+      .prepare(
+        `INSERT INTO lan_handovers (proposal_id, target_device, target_user, state, staged_at, started_at, exp)
+         VALUES ('p1', 'target-dev', 'u', 'moved', 1, 2, ?)`,
+      )
+      .run(Math.floor((NOW + 7 * DAY) / 1000));
+
+    const moved: NonNullable<HubStatus["moved_away"]> = {
+      state: "moved",
+      proposal_id: "p1",
+      device: "target-dev",
+      device_name: "mini",
+      address: "https://192.168.1.30:7443",
+      epoch: 2,
+      exp: Math.floor((NOW + 7 * DAY) / 1000),
+    };
+    const base: Partial<HubStatus> = {
+      moved_away: moved,
+      idle_sleep: { state: "unavailable", reason: "no caffeinate" },
+    };
+
+    // Tier 2: this computer has not followed to epoch 2 yet.
+    writeReg(1);
+    const tier2En = await hubMachineChecks(
+      "en",
+      home,
+      ["claude-code"],
+      async () => status(base),
+      false,
+      NOW,
+    );
+    assert.deepEqual(
+      tier2En.map((f) => [f.level, f.code]),
+      [["info", "hub_handed_over"]],
+    );
+    assert.match(tier2En[0]?.message ?? "", /tells computers that have not followed yet/);
+    assert.match(tier2En[0]?.message ?? "", /batolin hub remove/);
+    assert.doesNotMatch(tier2En[0]?.message ?? "", /already followed/);
+
+    const tier2Zh = await hubMachineChecks(
+      "zh",
+      home,
+      ["claude-code"],
+      async () => status(base),
+      false,
+      NOW,
+    );
+    assert.match(tier2Zh[0]?.message ?? "", /移交走的局域网中枢还留在这里/);
+    assert.match(tier2Zh[0]?.message ?? "", /batolin hub remove/);
+    assert.doesNotMatch(tier2Zh[0]?.message ?? "", /都已经跟过去了/);
+
+    // While not all followed and not expired, enabled + stopped still flags hub_not_running.
+    const stoppedWaiting = await hubMachineChecks(
+      "en",
+      home,
+      ["claude-code"],
+      async () => status({ ...base, running: false, enabled: true }),
+      false,
+      NOW,
+    );
+    assert.deepEqual(
+      stoppedWaiting.map((f) => [f.level, f.code]),
+      [
+        ["error", "hub_not_running"],
+        ["info", "hub_handed_over"],
+      ],
+    );
+
+    // Tier 1: this computer followed to epoch 2, and the only other active device is target-dev.
+    writeReg(2);
+    const tier1En = await hubMachineChecks(
+      "en",
+      home,
+      ["claude-code"],
+      async () => status({ ...base, running: false, enabled: true }),
+      false,
+      NOW,
+    );
+    assert.deepEqual(
+      tier1En.map((f) => [f.level, f.code]),
+      [["info", "hub_handed_over"]],
+      "stopped hub is not an error once every computer has followed",
+    );
+    assert.match(tier1En[0]?.message ?? "", /every computer has already followed/);
+    assert.match(tier1En[0]?.message ?? "", /batolin hub remove/);
+
+    const tier1Zh = await hubMachineChecks(
+      "zh",
+      home,
+      ["claude-code"],
+      async () => status(base),
+      false,
+      NOW,
+    );
+    assert.match(tier1Zh[0]?.message ?? "", /每台电脑都已经跟过去了/);
+
+    // A revoked 3rd device does not block Tier 1.
+    db.control
+      .prepare(
+        "INSERT INTO devices (id, user, name, created, revoked_at) VALUES (?, 'u', ?, '2026-01-01', '2026-02-01')",
+      )
+      .run("old-dev", "old");
+    const withRevoked = await hubMachineChecks(
+      "en",
+      home,
+      ["claude-code"],
+      async () => status(base),
+      false,
+      NOW,
+    );
+    assert.match(withRevoked[0]?.message ?? "", /every computer has already followed/);
+
+    // Tier 2 zero-false-positive guard: a 3rd active device could still be offline.
+    db.control
+      .prepare("INSERT INTO devices (id, user, name, created) VALUES (?, 'u', ?, '2026-01-01')")
+      .run("third-dev", "studio");
+    const withThird = await hubMachineChecks(
+      "en",
+      home,
+      ["claude-code"],
+      async () => status(base),
+      false,
+      NOW,
+    );
+    assert.deepEqual(
+      withThird.map((f) => [f.level, f.code]),
+      [["info", "hub_handed_over"]],
+    );
+    assert.doesNotMatch(withThird[0]?.message ?? "", /already followed/);
+
+    // Past hub.moved exp, stopped hub is no longer reported as hub_not_running error.
+    const expiredStopped = await hubMachineChecks(
+      "en",
+      home,
+      ["claude-code"],
+      async () =>
+        status({
+          ...base,
+          running: false,
+          enabled: true,
+          moved_away: { ...moved, exp: Math.floor((NOW - DAY) / 1000) },
+        }),
+      false,
+      NOW,
+    );
+    assert.deepEqual(
+      expiredStopped.map((f) => [f.level, f.code]),
+      [["info", "hub_handed_over"]],
+    );
+
+    // Still `moving` (in-flight transfer): not treated as handed over yet.
+    const moving = await hubMachineChecks(
+      "en",
+      home,
+      ["claude-code"],
+      async () => status({ ...base, moved_away: { ...moved, state: "moving", exp: null } }),
+      false,
+      NOW,
+    );
+    const movingCodes = moving.map((f) => f.code);
+    assert.ok(!movingCodes.includes("hub_handed_over"));
+    assert.ok(movingCodes.includes("hub_lan_lost"));
+    assert.ok(movingCodes.includes("hub_same_user"));
+    assert.ok(movingCodes.includes("hub_idle_sleep"));
   });
 });
 

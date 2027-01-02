@@ -386,6 +386,10 @@ the LAN hub here is running: the hub in this data directory is of another networ
 the LAN hub here is enabled, and not started: the hub in this data directory is of another network (3f2a), last run 2026-12-20, 3 devices registered in it; this device belongs to the hub at https://192.0.2.7:7443. If it is not wanted: batolin hub remove
 # hub_not_running
 the LAN hub is enabled on this machine but not running: batolin hub start (its log: /Users/alice/.batolin/bin/batolin)
+# hub_handed_over
+what is left of the LAN hub that was handed over is still here: it only tells computers that have not followed yet where the network went. Once every computer has followed, remove it with batolin hub remove
+# hub_handed_over_done
+what is left of the LAN hub that was handed over is still here, and every computer has already followed: it is no longer needed; remove it with batolin hub remove
 # hub_says
 the LAN hub: it runs version 0.3.0, this batolin is 0.4.0: batolin start restarts it (the devices connect again by themselves)
 # hub_same_user
